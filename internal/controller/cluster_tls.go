@@ -231,8 +231,6 @@ func (r *ClusterReconciler) extractOrdinalFromCertName(certName, stsName string)
 
 // cleanupCertificates deletes all certificates for a cluster
 func (r *ClusterReconciler) cleanupCertificates(ctx context.Context, cluster *gnmicv1alpha1.Cluster) error {
-	logger := log.FromContext(ctx)
-
 	var certList certmanagerv1.CertificateList
 	if err := r.List(ctx, &certList, client.InNamespace(cluster.Namespace), client.MatchingLabels{
 		LabelClusterName: cluster.Name,
@@ -240,9 +238,8 @@ func (r *ClusterReconciler) cleanupCertificates(ctx context.Context, cluster *gn
 		return client.IgnoreNotFound(err)
 	}
 
-	for _, cert := range certList.Items {
-		logger.Info("deleting certificate", "certificate", cert.Name)
-		if err := r.Delete(ctx, &cert); err != nil && !apierrors.IsNotFound(err) {
+	for i := range certList.Items {
+		if err := r.deleteOwned(ctx, &certList.Items[i], clusterOwnerOf(cluster)); err != nil {
 			return err
 		}
 	}
@@ -321,8 +318,6 @@ func (r *ClusterReconciler) extractOrdinalFromTunnelCertName(certName, stsName s
 
 // cleanupTunnelCertificates deletes all tunnel certificates for a cluster
 func (r *ClusterReconciler) cleanupTunnelCertificates(ctx context.Context, cluster *gnmicv1alpha1.Cluster) error {
-	logger := log.FromContext(ctx)
-
 	var certList certmanagerv1.CertificateList
 	if err := r.List(ctx, &certList, client.InNamespace(cluster.Namespace), client.MatchingLabels{
 		LabelClusterName: cluster.Name,
@@ -331,9 +326,8 @@ func (r *ClusterReconciler) cleanupTunnelCertificates(ctx context.Context, clust
 		return client.IgnoreNotFound(err)
 	}
 
-	for _, cert := range certList.Items {
-		logger.Info("deleting tunnel certificate", "certificate", cert.Name)
-		if err := r.Delete(ctx, &cert); err != nil && !apierrors.IsNotFound(err) {
+	for i := range certList.Items {
+		if err := r.deleteOwned(ctx, &certList.Items[i], clusterOwnerOf(cluster)); err != nil {
 			return err
 		}
 	}
@@ -431,22 +425,11 @@ func (r *ClusterReconciler) buildClientTLSCertificate(cluster *gnmicv1alpha1.Clu
 
 // cleanupClientTLSCertificates deletes the client TLS certificate for a cluster
 func (r *ClusterReconciler) cleanupClientTLSCertificates(ctx context.Context, cluster *gnmicv1alpha1.Cluster) error {
-	logger := log.FromContext(ctx)
-
 	certName := fmt.Sprintf("%s%s-client-tls", resourcePrefix, cluster.Name)
-	cert := &certmanagerv1.Certificate{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      certName,
-			Namespace: cluster.Namespace,
-		},
-	}
-
-	logger.Info("deleting client TLS certificate", "certificate", certName)
-	if err := r.Delete(ctx, cert); err != nil && !apierrors.IsNotFound(err) {
-		return err
-	}
-
-	return nil
+	return r.deleteOwnedByName(ctx, &certmanagerv1.Certificate{}, types.NamespacedName{
+		Name:      certName,
+		Namespace: cluster.Namespace,
+	}, clusterOwnerOf(cluster))
 }
 
 // statefulSetRolledOut reports whether every pod of the StatefulSet exists, is
@@ -489,7 +472,7 @@ func (r *ClusterReconciler) cleanupLegacyPodCertificates(ctx context.Context, cl
 		}
 		logger.Info("deleting legacy per-pod certificate; its secret is left for manual removal",
 			"certificate", c.Name, "secret", c.Spec.SecretName)
-		if err := r.Delete(ctx, c); err != nil && !apierrors.IsNotFound(err) {
+		if err := r.deleteOwned(ctx, c, clusterOwnerOf(cluster)); err != nil {
 			return err
 		}
 	}

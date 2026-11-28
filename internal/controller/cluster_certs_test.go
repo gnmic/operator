@@ -16,6 +16,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 	"github.com/gnmic/operator/internal/gnmic"
@@ -153,9 +154,10 @@ func TestLegacyPodCertificatesRemoved(t *testing.T) {
 		}
 	}
 	cluster := tlsCluster(1)
+	cluster.UID = "cluster-uid"
 	clusterLabels := map[string]string{LabelClusterName: "c1"}
 	cert := func(name string, labels map[string]string) *certmanagerv1.Certificate {
-		return &certmanagerv1.Certificate{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "telemetry", Labels: labels}}
+		return &certmanagerv1.Certificate{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "telemetry", UID: types.UID(name), Labels: labels}}
 	}
 	secret := func(name string, labels map[string]string) *corev1.Secret {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "telemetry", Labels: labels}}
@@ -163,10 +165,18 @@ func TestLegacyPodCertificatesRemoved(t *testing.T) {
 	legacyLabels := map[string]string{LabelClusterName: "c1", LabelPodName: "gnmic-c1-0"}
 	tunnelLabels := map[string]string{LabelClusterName: "c1", LabelCertType: LabelValueCertTypeTunnel}
 	apiLabels := map[string]string{LabelClusterName: "c1", LabelCertType: LabelValueCertTypeAPI}
+	legacyPod := cert("gnmic-c1-0-tls", clusterLabels)
+	legacyTunnel := cert("gnmic-c1-1-tunnel-tls", tunnelLabels)
+	for _, owned := range []*certmanagerv1.Certificate{legacyPod, legacyTunnel} {
+		if err := controllerutil.SetControllerReference(cluster, owned, scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		// legacy per-pod objects: go
-		cert("gnmic-c1-0-tls", clusterLabels), secret("gnmic-c1-0-tls", legacyLabels),
-		cert("gnmic-c1-1-tunnel-tls", tunnelLabels), secret("gnmic-c1-1-tunnel-tls", map[string]string{LabelClusterName: "c1", LabelPodName: "gnmic-c1-1", LabelCertType: LabelValueCertTypeTunnel}),
+		// legacy per-pod objects: go. They carry the Cluster controller reference
+		// the operator set when it issued them.
+		legacyPod, secret("gnmic-c1-0-tls", legacyLabels),
+		legacyTunnel, secret("gnmic-c1-1-tunnel-tls", map[string]string{LabelClusterName: "c1", LabelPodName: "gnmic-c1-1", LabelCertType: LabelValueCertTypeTunnel}),
 		// current objects: stay
 		cert("gnmic-c1-api-tls", apiLabels), secret("gnmic-c1-api-tls", apiLabels),
 		cert("gnmic-c1-tunnel-tls", tunnelLabels), secret("gnmic-c1-tunnel-tls", tunnelLabels),

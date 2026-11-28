@@ -119,7 +119,7 @@ func (r *ClusterReconciler) reconcilePrometheusServices(ctx context.Context, clu
 	for _, svc := range existingServices {
 		if _, ok := desiredServiceNames[svc.Name]; !ok {
 			logger.Info("deleting unused Prometheus service", "service", svc.Name)
-			if err := r.Delete(ctx, &svc); err != nil && !apierrors.IsNotFound(err) {
+			if err := r.deleteOwned(ctx, &svc, clusterOwnerOf(cluster)); err != nil {
 				return err
 			}
 		}
@@ -144,14 +144,14 @@ func (r *ClusterReconciler) listPrometheusServicesForCluster(ctx context.Context
 	return serviceList.Items, nil
 }
 
-// cleanupPrometheusServices deletes all Prometheus output services for a cluster
-func (r *ClusterReconciler) cleanupPrometheusServices(ctx context.Context, clusterNamespace, clusterName string) error {
-	services, err := r.listPrometheusServicesForCluster(ctx, clusterNamespace, clusterName)
+// cleanupPrometheusServices deletes Prometheus output services controlled by the cluster.
+func (r *ClusterReconciler) cleanupPrometheusServices(ctx context.Context, owner clusterOwner) error {
+	services, err := r.listPrometheusServicesForCluster(ctx, owner.namespace, owner.name)
 	if err != nil {
 		return err
 	}
-	for _, svc := range services {
-		if err := r.Delete(ctx, &svc); err != nil && !apierrors.IsNotFound(err) {
+	for i := range services {
+		if err := r.deleteOwned(ctx, &services[i], owner); err != nil {
 			return err
 		}
 	}
