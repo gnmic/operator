@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"errors"
-	"regexp"
 	"testing"
 	"time"
 
@@ -12,12 +11,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
+	"github.com/gnmic/operator/internal/collector"
 	"github.com/gnmic/operator/internal/gnmic"
 )
 
@@ -59,38 +58,6 @@ func TestUpdatePipelineStatusFailsAfterRepeatedConflicts(t *testing.T) {
 	}
 	if attempts != 5 {
 		t.Fatalf("attempts = %d, want 5", attempts)
-	}
-}
-
-// #35: the Service name is three user-chosen names joined; Kubernetes caps it
-// at 63 characters and a too-long Create fails without pointing at the length.
-func TestPrometheusServiceNameFitsTheServiceLimit(t *testing.T) {
-	label := regexp.MustCompile(`^[a-z]([-a-z0-9]*[a-z0-9])?$`)
-
-	short := PrometheusServiceName("c1", "p1", "o1")
-	if short != "gnmic-c1-prom-p1-o1" {
-		t.Fatalf("a name that fits must be unchanged, got %q", short)
-	}
-
-	long := PrometheusServiceName("telemetry-collectors-production-eu-west", "core-routers-interfaces-counters", "prometheus-remote-write-main")
-	if len(long) > maxServiceNameLen {
-		t.Fatalf("len(%q) = %d, over %d", long, len(long), maxServiceNameLen)
-	}
-	if !label.MatchString(long) {
-		t.Fatalf("%q is not a DNS-1035 label", long)
-	}
-	if again := PrometheusServiceName("telemetry-collectors-production-eu-west", "core-routers-interfaces-counters", "prometheus-remote-write-main"); again != long {
-		t.Fatalf("not stable: %q then %q", long, again)
-	}
-	other := PrometheusServiceName("telemetry-collectors-production-eu-west", "core-routers-interfaces-counters", "prometheus-remote-write-other")
-	if other == long {
-		t.Fatalf("two outputs that only differ past the cut collapsed onto %q", long)
-	}
-
-	// A cut that lands on a separator must not leave a trailing "-" before the hash.
-	edge := PrometheusServiceName("abcdefghijklmnopqrstuvwxyz0123456789abcdefghij", "a", "b")
-	if !label.MatchString(edge) || len(edge) > maxServiceNameLen {
-		t.Fatalf("%q (len %d) is not a valid label", edge, len(edge))
 	}
 }
 
@@ -152,7 +119,7 @@ func TestStopStreamsForClusterForgetsPodState(t *testing.T) {
 		},
 	}
 	cancelled := false
-	r.streams[streamKey("ns", "gone", 0)] = func() { cancelled = true }
+	r.streams[collector.PodKey("ns", "gone", 0)] = func() { cancelled = true }
 
 	r.stopStreamsForCluster("ns", "gone")
 
@@ -164,15 +131,5 @@ func TestStopStreamsForClusterForgetsPodState(t *testing.T) {
 	}
 	if _, ok := r.reported[podStateKey("ns", "kept", "gnmic-kept-0")]; !ok {
 		t.Fatal("another cluster's state was dropped")
-	}
-}
-
-// #31: every reader of spec.replicas agrees on what nil means.
-func TestDesiredReplicas(t *testing.T) {
-	if got := desiredReplicas(&gnmicv1alpha1.Cluster{}); got != 1 {
-		t.Fatalf("nil replicas = %d, want the CRD default 1", got)
-	}
-	if got := desiredReplicas(&gnmicv1alpha1.Cluster{Spec: gnmicv1alpha1.ClusterSpec{Replicas: ptr.To[int32](3)}}); got != 3 {
-		t.Fatalf("replicas = %d, want 3", got)
 	}
 }

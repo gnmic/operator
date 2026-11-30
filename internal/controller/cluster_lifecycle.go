@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 
-	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,6 +29,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
+	"github.com/gnmic/operator/internal/naming"
 )
 
 // clusterOwner is the Cluster a child must be controlled by before cleanup may
@@ -151,7 +153,7 @@ func (r *ClusterReconciler) cleanupClusterResources(ctx context.Context, namespa
 	if cluster != nil {
 		owner.uid = cluster.UID
 	}
-	nn := types.NamespacedName{Name: resourcePrefix + name, Namespace: namespace}
+	nn := types.NamespacedName{Name: naming.StatefulSetName(name), Namespace: namespace}
 	if err := r.ensureStatefulSetAbsent(ctx, nn, owner); err != nil {
 		return err
 	}

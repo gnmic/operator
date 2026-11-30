@@ -32,9 +32,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/go-logr/logr"
+
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 	"github.com/gnmic/operator/internal/gnmic"
-	"github.com/go-logr/logr"
+	"github.com/gnmic/operator/internal/naming"
 )
 
 // reconcileTunnelService creates/updates the gRPC tunnel service for the cluster
@@ -45,13 +47,13 @@ func (r *ClusterReconciler) reconcileTunnelService(ctx context.Context, cluster 
 		return nil // No tunnel configured
 	}
 
-	serviceName := fmt.Sprintf("%s%s-grpc-tunnel", resourcePrefix, cluster.Name)
+	serviceName := naming.TunnelServiceName(cluster.Name)
 
 	labels := map[string]string{
-		"app.kubernetes.io/name":       LabelValueName,
-		"app.kubernetes.io/managed-by": LabelValueManagedBy,
-		LabelClusterName:               cluster.Name,
-		LabelServiceType:               LabelValueServiceTypeTunnel,
+		"app.kubernetes.io/name":       naming.LabelValueName,
+		"app.kubernetes.io/managed-by": naming.LabelValueManagedBy,
+		naming.LabelClusterName:        cluster.Name,
+		naming.LabelServiceType:        naming.LabelValueServiceTypeTunnel,
 	}
 	annotations := map[string]string{}
 
@@ -79,7 +81,7 @@ func (r *ClusterReconciler) reconcileTunnelService(ctx context.Context, cluster 
 		Spec: corev1.ServiceSpec{
 			Type: serviceType,
 			Selector: map[string]string{
-				LabelClusterName: cluster.Name,
+				naming.LabelClusterName: cluster.Name,
 			},
 			Ports: []corev1.ServicePort{
 				{
@@ -145,7 +147,7 @@ func (r *ClusterReconciler) reconcileTunnelService(ctx context.Context, cluster 
 
 // cleanupTunnelService deletes the tunnel service controlled by a cluster.
 func (r *ClusterReconciler) cleanupTunnelService(ctx context.Context, cluster *gnmicv1alpha1.Cluster) error {
-	serviceName := fmt.Sprintf("%s%s-grpc-tunnel", resourcePrefix, cluster.Name)
+	serviceName := naming.TunnelServiceName(cluster.Name)
 	return r.deleteOwnedByName(ctx, &corev1.Service{}, types.NamespacedName{
 		Name:      serviceName,
 		Namespace: cluster.Namespace,
@@ -169,15 +171,15 @@ func (r *ClusterReconciler) reconcileControllerCA(ctx context.Context, cluster *
 		return fmt.Errorf("failed to read controller CA: %w", err)
 	}
 
-	cmName := resourcePrefix + cluster.Name + controllerCACMSfx
+	cmName := naming.ControllerCAConfigMapName(cluster.Name)
 	desired := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      cmName,
 			Namespace: cluster.Namespace,
 			Labels: map[string]string{
-				"app.kubernetes.io/name":       LabelValueName,
-				"app.kubernetes.io/managed-by": LabelValueManagedBy,
-				LabelClusterName:               cluster.Name,
+				"app.kubernetes.io/name":       naming.LabelValueName,
+				"app.kubernetes.io/managed-by": naming.LabelValueManagedBy,
+				naming.LabelClusterName:        cluster.Name,
 			},
 		},
 		Data: map[string]string{
@@ -211,7 +213,7 @@ func (r *ClusterReconciler) reconcileControllerCA(ctx context.Context, cluster *
 
 // cleanupControllerCA removes the controller CA configmap controlled by the cluster.
 func (r *ClusterReconciler) cleanupControllerCA(ctx context.Context, cluster *gnmicv1alpha1.Cluster) error {
-	cmName := resourcePrefix + cluster.Name + controllerCACMSfx
+	cmName := naming.ControllerCAConfigMapName(cluster.Name)
 	return r.deleteOwnedByName(ctx, &corev1.ConfigMap{}, types.NamespacedName{
 		Name:      cmName,
 		Namespace: cluster.Namespace,
@@ -244,15 +246,12 @@ func (r *ClusterReconciler) reconcileHeadlessService(ctx context.Context, cluste
 
 func (r *ClusterReconciler) buildHeadlessService(cluster *gnmicv1alpha1.Cluster) *corev1.Service {
 	labels := map[string]string{
-		"app.kubernetes.io/name":       LabelValueName,
-		"app.kubernetes.io/managed-by": LabelValueManagedBy,
-		LabelClusterName:               cluster.Name,
-		LabelServiceType:               LabelValueServiceTypeHeadless,
+		"app.kubernetes.io/name":       naming.LabelValueName,
+		"app.kubernetes.io/managed-by": naming.LabelValueManagedBy,
+		naming.LabelClusterName:        cluster.Name,
+		naming.LabelServiceType:        naming.LabelValueServiceTypeHeadless,
 	}
-	restPort := int32(defaultRestPort)
-	if cluster.Spec.API != nil && cluster.Spec.API.RestPort != 0 {
-		restPort = cluster.Spec.API.RestPort
-	}
+	restPort := naming.RestPort(cluster)
 
 	ports := []corev1.ServicePort{
 		{
@@ -269,7 +268,7 @@ func (r *ClusterReconciler) buildHeadlessService(cluster *gnmicv1alpha1.Cluster)
 		})
 	}
 
-	svcName := fmt.Sprintf("%s%s", resourcePrefix, cluster.Name)
+	svcName := naming.HeadlessServiceName(cluster.Name)
 	return &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      svcName,
@@ -279,7 +278,7 @@ func (r *ClusterReconciler) buildHeadlessService(cluster *gnmicv1alpha1.Cluster)
 		Spec: corev1.ServiceSpec{
 			ClusterIP: corev1.ClusterIPNone,
 			Selector: map[string]string{
-				LabelClusterName: cluster.Name,
+				naming.LabelClusterName: cluster.Name,
 			},
 			Ports: ports,
 		},

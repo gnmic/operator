@@ -36,6 +36,7 @@ import (
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 	"github.com/gnmic/operator/internal/gnmic"
+	"github.com/gnmic/operator/internal/naming"
 )
 
 const (
@@ -124,12 +125,12 @@ func (r *ClusterReconciler) ensureCertificate(ctx context.Context, cluster *gnmi
 // certificate. Distinct from the per-pod names an earlier operator used
 // (<sts>-<ordinal>-tls), which cleanupLegacyPodCertificates removes.
 func apiCertificateName(cluster *gnmicv1alpha1.Cluster) string {
-	return resourcePrefix + cluster.Name + "-api-tls"
+	return naming.APICertName(cluster.Name)
 }
 
 // tunnelCertificateName is the Certificate (and Secret) for the tunnel server.
 func tunnelCertificateName(cluster *gnmicv1alpha1.Cluster) string {
-	return resourcePrefix + cluster.Name + "-tunnel-tls"
+	return naming.TunnelCertName(cluster.Name)
 }
 
 // serverDNSNames are the names a cluster-wide server certificate must cover:
@@ -154,25 +155,25 @@ func serverDNSNames(stsName, namespace string) []string {
 // buildCertificate is the cert-manager Certificate spec for the cluster's
 // REST/gNMI server certificate.
 func (r *ClusterReconciler) buildCertificate(cluster *gnmicv1alpha1.Cluster) *certmanagerv1.Certificate {
-	stsName := resourcePrefix + cluster.Name
+	stsName := naming.StatefulSetName(cluster.Name)
 	name := apiCertificateName(cluster)
 	return &certmanagerv1.Certificate{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: cluster.Namespace,
 			Labels: map[string]string{
-				"app.kubernetes.io/name":       LabelValueName,
-				"app.kubernetes.io/managed-by": LabelValueManagedBy,
-				LabelClusterName:               cluster.Name,
-				LabelCertType:                  LabelValueCertTypeAPI,
+				"app.kubernetes.io/name":       naming.LabelValueName,
+				"app.kubernetes.io/managed-by": naming.LabelValueManagedBy,
+				naming.LabelClusterName:        cluster.Name,
+				naming.LabelCertType:           naming.LabelValueCertTypeAPI,
 			},
 		},
 		Spec: certmanagerv1.CertificateSpec{
 			SecretName: name,
 			SecretTemplate: &certmanagerv1.CertificateSecretTemplate{
 				Labels: map[string]string{
-					LabelClusterName: cluster.Name,
-					LabelCertType:    LabelValueCertTypeAPI,
+					naming.LabelClusterName: cluster.Name,
+					naming.LabelCertType:    naming.LabelValueCertTypeAPI,
 				},
 			},
 			IssuerRef:  issuerReference(cluster.Spec.API.TLS),
@@ -233,7 +234,7 @@ func (r *ClusterReconciler) extractOrdinalFromCertName(certName, stsName string)
 func (r *ClusterReconciler) cleanupCertificates(ctx context.Context, cluster *gnmicv1alpha1.Cluster) error {
 	var certList certmanagerv1.CertificateList
 	if err := r.List(ctx, &certList, client.InNamespace(cluster.Namespace), client.MatchingLabels{
-		LabelClusterName: cluster.Name,
+		naming.LabelClusterName: cluster.Name,
 	}); err != nil {
 		return client.IgnoreNotFound(err)
 	}
@@ -261,9 +262,9 @@ func (r *ClusterReconciler) reconcileTunnelCertificates(ctx context.Context, clu
 // tunnel server certificate. Devices dial the tunnel Service, so its names are
 // included alongside the pod wildcard.
 func (r *ClusterReconciler) buildTunnelCertificate(cluster *gnmicv1alpha1.Cluster) *certmanagerv1.Certificate {
-	stsName := resourcePrefix + cluster.Name
+	stsName := naming.StatefulSetName(cluster.Name)
 	name := tunnelCertificateName(cluster)
-	tunnelServiceName := fmt.Sprintf("%s%s-grpc-tunnel", resourcePrefix, cluster.Name)
+	tunnelServiceName := naming.TunnelServiceName(cluster.Name)
 	dnsNames := append(serverDNSNames(stsName, cluster.Namespace),
 		tunnelServiceName,
 		fmt.Sprintf("%s.%s", tunnelServiceName, cluster.Namespace),
@@ -276,18 +277,18 @@ func (r *ClusterReconciler) buildTunnelCertificate(cluster *gnmicv1alpha1.Cluste
 			Name:      name,
 			Namespace: cluster.Namespace,
 			Labels: map[string]string{
-				"app.kubernetes.io/name":       LabelValueName,
-				"app.kubernetes.io/managed-by": LabelValueManagedBy,
-				LabelClusterName:               cluster.Name,
-				LabelCertType:                  LabelValueCertTypeTunnel,
+				"app.kubernetes.io/name":       naming.LabelValueName,
+				"app.kubernetes.io/managed-by": naming.LabelValueManagedBy,
+				naming.LabelClusterName:        cluster.Name,
+				naming.LabelCertType:           naming.LabelValueCertTypeTunnel,
 			},
 		},
 		Spec: certmanagerv1.CertificateSpec{
 			SecretName: name,
 			SecretTemplate: &certmanagerv1.CertificateSecretTemplate{
 				Labels: map[string]string{
-					LabelClusterName: cluster.Name,
-					LabelCertType:    LabelValueCertTypeTunnel,
+					naming.LabelClusterName: cluster.Name,
+					naming.LabelCertType:    naming.LabelValueCertTypeTunnel,
 				},
 			},
 			IssuerRef:  issuerReference(cluster.Spec.GRPCTunnel.TLS),
@@ -320,8 +321,8 @@ func (r *ClusterReconciler) extractOrdinalFromTunnelCertName(certName, stsName s
 func (r *ClusterReconciler) cleanupTunnelCertificates(ctx context.Context, cluster *gnmicv1alpha1.Cluster) error {
 	var certList certmanagerv1.CertificateList
 	if err := r.List(ctx, &certList, client.InNamespace(cluster.Namespace), client.MatchingLabels{
-		LabelClusterName: cluster.Name,
-		LabelCertType:    LabelValueCertTypeTunnel,
+		naming.LabelClusterName: cluster.Name,
+		naming.LabelCertType:    naming.LabelValueCertTypeTunnel,
 	}); err != nil {
 		return client.IgnoreNotFound(err)
 	}
@@ -347,7 +348,7 @@ func (r *ClusterReconciler) reconcileClientTLSCertificates(ctx context.Context, 
 		return true, nil // client TLS not needed, skip
 	}
 
-	certName := fmt.Sprintf("%s%s-client-tls", resourcePrefix, cluster.Name)
+	certName := naming.ClientCertName(cluster.Name)
 	cert := r.buildClientTLSCertificate(cluster, certName)
 
 	if err := controllerutil.SetControllerReference(cluster, cert, r.Scheme); err != nil {
@@ -397,18 +398,18 @@ func (r *ClusterReconciler) buildClientTLSCertificate(cluster *gnmicv1alpha1.Clu
 			Name:      certName,
 			Namespace: cluster.Namespace,
 			Labels: map[string]string{
-				"app.kubernetes.io/name":       LabelValueName,
-				"app.kubernetes.io/managed-by": LabelValueManagedBy,
-				LabelClusterName:               cluster.Name,
-				LabelCertType:                  LabelValueCertTypeClient,
+				"app.kubernetes.io/name":       naming.LabelValueName,
+				"app.kubernetes.io/managed-by": naming.LabelValueManagedBy,
+				naming.LabelClusterName:        cluster.Name,
+				naming.LabelCertType:           naming.LabelValueCertTypeClient,
 			},
 		},
 		Spec: certmanagerv1.CertificateSpec{
 			SecretName: certName,
 			SecretTemplate: &certmanagerv1.CertificateSecretTemplate{
 				Labels: map[string]string{
-					LabelClusterName: cluster.Name,
-					LabelCertType:    LabelValueCertTypeClient,
+					naming.LabelClusterName: cluster.Name,
+					naming.LabelCertType:    naming.LabelValueCertTypeClient,
 				},
 			},
 			IssuerRef:  issuerReference(cluster.Spec.ClientTLS),
@@ -425,7 +426,7 @@ func (r *ClusterReconciler) buildClientTLSCertificate(cluster *gnmicv1alpha1.Clu
 
 // cleanupClientTLSCertificates deletes the client TLS certificate for a cluster
 func (r *ClusterReconciler) cleanupClientTLSCertificates(ctx context.Context, cluster *gnmicv1alpha1.Cluster) error {
-	certName := fmt.Sprintf("%s%s-client-tls", resourcePrefix, cluster.Name)
+	certName := naming.ClientCertName(cluster.Name)
 	return r.deleteOwnedByName(ctx, &certmanagerv1.Certificate{}, types.NamespacedName{
 		Name:      certName,
 		Namespace: cluster.Namespace,
@@ -459,10 +460,10 @@ func statefulSetRolledOut(sts *appsv1.StatefulSet) bool {
 // the one-line command to remove them.
 func (r *ClusterReconciler) cleanupLegacyPodCertificates(ctx context.Context, cluster *gnmicv1alpha1.Cluster) error {
 	logger := log.FromContext(ctx)
-	stsName := resourcePrefix + cluster.Name
+	stsName := naming.StatefulSetName(cluster.Name)
 
 	var certs certmanagerv1.CertificateList
-	if err := r.List(ctx, &certs, client.InNamespace(cluster.Namespace), client.MatchingLabels{LabelClusterName: cluster.Name}); err != nil {
+	if err := r.List(ctx, &certs, client.InNamespace(cluster.Namespace), client.MatchingLabels{naming.LabelClusterName: cluster.Name}); err != nil {
 		return err
 	}
 	for i := range certs.Items {

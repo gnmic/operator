@@ -1,8 +1,9 @@
-package controller
+package collector
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,13 @@ type ApplyCache struct {
 type applyRecord struct {
 	hash string
 	at   time.Time
+}
+
+// PodKey identifies one collector pod of a cluster. InvalidateCluster matches
+// on its namespace/name/ prefix, so every key passed to the cache must come
+// from here.
+func PodKey(namespace, cluster string, podIndex int) string {
+	return fmt.Sprintf("%s/%s/%d", namespace, cluster, podIndex)
 }
 
 // NewApplyCache returns a cache using the default refresh interval.
@@ -113,10 +121,10 @@ func (c *ApplyCache) InvalidateCluster(namespace, name string) {
 	}
 }
 
-// fingerprint hashes the exact bytes that go on the wire rather than the plan
+// Fingerprint hashes the exact bytes that go on the wire rather than the plan
 // struct, so two structs that marshal identically compare equal and any change
 // in what is actually sent is a change here.
-func fingerprint(body []byte) string {
+func Fingerprint(body []byte) string {
 	sum := sha256.Sum256(body)
 	return hex.EncodeToString(sum[:])
 }

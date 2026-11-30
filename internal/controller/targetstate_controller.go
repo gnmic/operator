@@ -18,17 +18,14 @@ package controller
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
-	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -39,12 +36,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
+	"github.com/gnmic/operator/internal/collector"
 	"github.com/gnmic/operator/internal/gnmic"
+	"github.com/gnmic/operator/internal/naming"
 )
 
 const (
-	sseTargetsPath          = "/api/v1/sse/targets?store=state"
-	pollTargetsPath         = "/api/v1/targets"
 	reconnectMinDelay       = 2 * time.Second
 	reconnectMaxDelay       = 10 * time.Second
 	pollInterval            = 15 * time.Second // TODO: make it an ENV var
@@ -68,7 +65,7 @@ type TargetStateReconciler struct {
 	// controller is the only component that learns when a pod went away or
 	// came back, so it is the one that invalidates. Nil is valid and disables
 	// the coupling.
-	Applied *ApplyCache
+	Applied *collector.ApplyCache
 
 	// reportedMu protects reported and lastSweep.
 	reportedMu sync.Mutex
@@ -82,11 +79,11 @@ type TargetStateReconciler struct {
 	// clients keeps one HTTP client per cluster. runStream builds one per
 	// reconnect attempt otherwise, and a flapping pod turns that into an
 	// unbounded pile of transports holding connections open.
-	clients *clientCache
+	clients *collector.ClientCache
 
 	// TLS holds the operator's own certificate and CA, kept current by file
 	// watchers so no reconnect has to read them.
-	TLS *TLSMaterial
+	TLS *collector.TLSMaterial
 }
 
 // +kubebuilder:rbac:groups=operator.gnmic.dev,resources=clusters,verbs=get;list;watch
@@ -112,7 +109,7 @@ func (r *TargetStateReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if apierrors.IsNotFound(err) {
 			// cluster deleted — stop all streams and clean up target statuses
 			r.stopStreamsForCluster(req.Namespace, req.Name)
-			r.clients.evict(clusterKey(req.Namespace, req.Name))
+			r.clients.Evict(naming.ClusterKey(req.Namespace, req.Name))
 			r.removeClusterFromTargets(ctx, req.Namespace, req.Name)
 			return ctrl.Result{}, nil
 		}
@@ -127,7 +124,7 @@ func (r *TargetStateReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	// check if statefulset is ready
-	stsName := fmt.Sprintf("%s%s", resourcePrefix, cluster.Name)
+	stsName := naming.StatefulSetName(cluster.Name)
 	var sts appsv1.StatefulSet
 	if err := r.Get(ctx, types.NamespacedName{Name: stsName, Namespace: cluster.Namespace}, &sts); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -138,7 +135,7 @@ func (r *TargetStateReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
-	desiredPods := int(desiredReplicas(&cluster))
+	desiredPods := int(naming.DesiredReplicas(&cluster))
 
 	// stop all existing streams for this cluster so they reconnect
 	// with the latest cluster config (port, TLS, image, etc.)
@@ -149,13 +146,8 @@ func (r *TargetStateReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	// start a stream for each pod
 	for i := 0; i < desiredPods; i++ {
-		key := streamKey(cluster.Namespace, cluster.Name, i)
-
-		podURL, err := r.buildPodSSEURL(&cluster, stsName, i)
-		if err != nil {
-			logger.Error(err, "failed to build pod SSE URL", "podIndex", i)
-			continue
-		}
+		key := collector.PodKey(cluster.Namespace, cluster.Name, i)
+		podURL := collector.PodBaseURL(&cluster, i) + collector.TargetStatePath
 
 		streamCtx, cancel := context.WithCancel(context.Background())
 		r.streams[key] = cancel
@@ -177,8 +169,8 @@ func (r *TargetStateReconciler) runStream(ctx context.Context, cluster *gnmicv1a
 	)
 
 	podName := fmt.Sprintf("%s-%d", stsName, podIndex)
-	pollURL := r.buildPodPollURL(cluster, stsName, podIndex)
-	key := streamKey(cluster.Namespace, cluster.Name, podIndex)
+	pollURL := collector.PodBaseURL(cluster, podIndex) + collector.TargetsPath
+	key := collector.PodKey(cluster.Namespace, cluster.Name, podIndex)
 	delay := reconnectMinDelay
 
 	for {
@@ -188,7 +180,7 @@ func (r *TargetStateReconciler) runStream(ctx context.Context, cluster *gnmicv1a
 		default:
 		}
 
-		httpClient, err := r.createHTTPClient(ctx, cluster)
+		httpClient, err := r.clients.ForCluster(ctx, r.Client, r.TLS, cluster, collector.Streaming)
 		if err != nil {
 			logger.Error(err, "failed to create HTTP client, retrying")
 			sleepOrDone(ctx, delay)
@@ -560,94 +552,13 @@ func (r *TargetStateReconciler) removeStalePodsFromTargets(ctx context.Context, 
 	}
 }
 
-func (r *TargetStateReconciler) podBaseURL(cluster *gnmicv1alpha1.Cluster, stsName string, podIndex int) string {
-	restPort := int32(defaultRestPort)
-	if cluster.Spec.API != nil && cluster.Spec.API.RestPort != 0 {
-		restPort = cluster.Spec.API.RestPort
-	}
-
-	podDNS := fmt.Sprintf("%s-%d.%s.%s.svc.%s", stsName, podIndex, stsName, cluster.Namespace, gnmic.ClusterDomain())
-	scheme := "http"
-	if cluster.Spec.API != nil && cluster.Spec.API.TLS != nil && cluster.Spec.API.TLS.IssuerRef != "" {
-		scheme = "https"
-	}
-
-	return fmt.Sprintf("%s://%s:%d", scheme, podDNS, restPort)
-}
-
-func (r *TargetStateReconciler) buildPodSSEURL(cluster *gnmicv1alpha1.Cluster, stsName string, podIndex int) (string, error) {
-	return r.podBaseURL(cluster, stsName, podIndex) + sseTargetsPath, nil
-}
-
-func (r *TargetStateReconciler) buildPodPollURL(cluster *gnmicv1alpha1.Cluster, stsName string, podIndex int) string {
-	return r.podBaseURL(cluster, stsName, podIndex) + pollTargetsPath
-}
-
-// createHTTPClient creates an HTTP client with appropriate TLS configuration for the cluster.
-func (r *TargetStateReconciler) createHTTPClient(ctx context.Context, cluster *gnmicv1alpha1.Cluster) (*http.Client, error) {
-	if cluster.Spec.API == nil || cluster.Spec.API.TLS == nil {
-		// A nil Transport uses http.DefaultTransport, which already pools.
-		return &http.Client{}, nil
-	}
-
-	// Informer reads and in-memory lookups only: the client certificate is resolved
-	// per handshake and the controller CA is held by its file watcher. That matters
-	// more here than on the apply path, because runStream calls this on every
-	// reconnect attempt.
-	var issuerCA []byte
-	var issuerRevision string
-	if ref := cluster.Spec.API.TLS.IssuerRef; ref != "" {
-		var err error
-		issuerCA, issuerRevision, err = r.getIssuerCA(ctx, cluster.Namespace, ref)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get issuer CA: %w", err)
-		}
-	}
-	bundlePEM, bundleRevision := r.TLS.CA()
-
-	// No client timeout: this client carries the SSE stream, which is meant to stay
-	// open. The periodic poll bounds itself with a context deadline instead.
-	revision := issuerRevision + "|" + bundleRevision
-	return r.clients.get(clusterKey(cluster.Namespace, cluster.Name), revision, clientStreaming,
-		func() (*tls.Config, error) {
-			return buildCollectorTLSConfig(r.TLS, issuerCA, cluster.Spec.API.TLS, bundlePEM)
-		})
-}
-
-// getIssuerCA fetches the CA certificate from a cert-manager Issuer's backing secret.
-func (r *TargetStateReconciler) getIssuerCA(ctx context.Context, namespace, issuerName string) ([]byte, string, error) {
-	issuer := &certmanagerv1.Issuer{}
-	if err := r.Get(ctx, types.NamespacedName{Name: issuerName, Namespace: namespace}, issuer); err != nil {
-		return nil, "", fmt.Errorf("failed to get issuer %s: %w", issuerName, err)
-	}
-	if issuer.Spec.CA == nil || issuer.Spec.CA.SecretName == "" {
-		return nil, "", fmt.Errorf("issuer %s is not a CA issuer or has no secret configured", issuerName)
-	}
-	caSecret := &corev1.Secret{}
-	if err := r.Get(ctx, types.NamespacedName{Name: issuer.Spec.CA.SecretName, Namespace: namespace}, caSecret); err != nil {
-		return nil, "", fmt.Errorf("failed to get CA secret %s: %w", issuer.Spec.CA.SecretName, err)
-	}
-	caCert, ok := caSecret.Data["tls.crt"]
-	if !ok {
-		return nil, "", fmt.Errorf("CA secret %s does not contain tls.crt", issuer.Spec.CA.SecretName)
-	}
-	// The Secret's resourceVersion is a change token the informer already tracks,
-	// so callers can tell "same CA" from "same issuer" without hashing anything.
-	return caCert, caSecret.ResourceVersion, nil
-}
-
 func (r *TargetStateReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	r.clients = newClientCache()
+	r.clients = collector.NewClientCache()
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&gnmicv1alpha1.Cluster{}).
 		WithEventFilter(predicate.GenerationChangedPredicate{}).
 		Named("targetstate").
 		Complete(r)
-}
-
-// streamKey builds a unique key for tracking a stream goroutine.
-func streamKey(namespace, clusterName string, podIndex int) string {
-	return fmt.Sprintf("%s/%s/%d", namespace, clusterName, podIndex)
 }
 
 // parseTargetName splits "namespace/name" into its parts.

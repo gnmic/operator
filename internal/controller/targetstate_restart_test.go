@@ -8,9 +8,11 @@ import (
 	"testing"
 	"time"
 
-	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
+	"github.com/gnmic/operator/internal/collector"
 )
 
 // Reproduces the sequence seen on a kind cluster: the SSE stream failed to
@@ -41,14 +43,14 @@ func TestRunStream_ConnectAfterUnseenRestartInvalidatesApplyRecord(t *testing.T)
 	}))
 	defer srv.Close()
 
-	cache := NewApplyCache()
-	key := streamKey("ns", "c1", 0)
+	cache := collector.NewApplyCache()
+	key := collector.PodKey("ns", "c1", 0)
 	cluster := &gnmicv1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c1", Namespace: "ns"}}
 	r := &TargetStateReconciler{Applied: cache}
 
 	ctx, cancel := context.WithCancel(logf.IntoContext(context.Background(), logf.Log))
 	defer cancel()
-	go r.runStream(ctx, cluster, "gnmic-c1", 0, srv.URL+sseTargetsPath)
+	go r.runStream(ctx, cluster, "gnmic-c1", 0, srv.URL+collector.TargetStatePath)
 
 	// Let the first attempt fail so the loop is sitting in its backoff.
 	time.Sleep(200 * time.Millisecond)

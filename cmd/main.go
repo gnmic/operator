@@ -38,6 +38,7 @@ import (
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 	operatorv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 	"github.com/gnmic/operator/internal/apiserver"
+	"github.com/gnmic/operator/internal/collector"
 	"github.com/gnmic/operator/internal/controller"
 	webhookv1alpha1 "github.com/gnmic/operator/internal/webhook/v1alpha1"
 	//+kubebuilder:scaffold:imports
@@ -152,13 +153,13 @@ func main() {
 	// what it applied to each pod, the second invalidates a pod's record when
 	// its SSE stream drops, which is the operator's only sign that a pod may
 	// have restarted and lost its configuration.
-	applyCache := controller.NewApplyCache()
+	applyCache := collector.NewApplyCache()
 
 	// The operator's own client certificate and CA, watched on disk. Rotation is
 	// picked up by fsnotify rather than by re-reading the files on every reconcile,
 	// and the certificate is resolved per TLS handshake, so a new one applies
 	// without rebuilding any client.
-	tlsMaterial := controller.NewTLSMaterial()
+	tlsMaterial := collector.NewTLSMaterial()
 	if err := mgr.Add(tlsMaterial); err != nil {
 		setupLog.Error(err, "unable to start the TLS material watcher")
 		os.Exit(1)

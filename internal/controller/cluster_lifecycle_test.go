@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
+	"github.com/gnmic/operator/internal/naming"
 )
 
 // Cleanup deletes a same-named StatefulSet or Service only when this Cluster
@@ -110,8 +111,8 @@ func promService(name, cluster string) *corev1.Service {
 		Namespace: "default",
 		UID:       types.UID(name),
 		Labels: map[string]string{
-			LabelClusterName: cluster,
-			LabelServiceType: LabelValueServiceTypePrometheusOutput,
+			naming.LabelClusterName: cluster,
+			naming.LabelServiceType: naming.LabelValueServiceTypePrometheusOutput,
 		},
 	}}
 }

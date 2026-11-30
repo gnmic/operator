@@ -35,6 +35,7 @@ import (
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 	"github.com/gnmic/operator/internal/gnmic"
+	"github.com/gnmic/operator/internal/naming"
 )
 
 func (r *ClusterReconciler) reconcileStatefulSet(ctx context.Context, cluster *gnmicv1alpha1.Cluster) (*appsv1.StatefulSet, error) {
@@ -63,7 +64,7 @@ func (r *ClusterReconciler) reconcileStatefulSet(ctx context.Context, cluster *g
 	// update in-place only the fields we manage
 	needsUpdate := false
 
-	if desired := desiredReplicas(cluster); ptr.Deref(current.Spec.Replicas, 0) != desired {
+	if desired := naming.DesiredReplicas(cluster); ptr.Deref(current.Spec.Replicas, 0) != desired {
 		current.Spec.Replicas = ptr.To(desired)
 		needsUpdate = true
 	}
@@ -105,8 +106,8 @@ func (r *ClusterReconciler) reconcileStatefulSet(ctx context.Context, cluster *g
 	if current.Spec.Template.Annotations == nil {
 		current.Spec.Template.Annotations = map[string]string{}
 	}
-	if hash := desired.Spec.Template.Annotations[AnnotationBootstrapConfig]; current.Spec.Template.Annotations[AnnotationBootstrapConfig] != hash {
-		current.Spec.Template.Annotations[AnnotationBootstrapConfig] = hash
+	if hash := desired.Spec.Template.Annotations[naming.AnnotationBootstrapConfig]; current.Spec.Template.Annotations[naming.AnnotationBootstrapConfig] != hash {
+		current.Spec.Template.Annotations[naming.AnnotationBootstrapConfig] = hash
 		needsUpdate = true
 	}
 
@@ -252,7 +253,7 @@ func (r *ClusterReconciler) reconcileConfigMap(ctx context.Context, cluster *gnm
 }
 
 func (r *ClusterReconciler) buildConfigMap(cluster *gnmicv1alpha1.Cluster) (*corev1.ConfigMap, error) {
-	configMapName := fmt.Sprintf("%s%s-config", resourcePrefix, cluster.Name)
+	configMapName := naming.ConfigMapName(cluster.Name)
 
 	// build base config content
 	content, err := r.buildConfigContent(cluster)
@@ -273,10 +274,7 @@ func (r *ClusterReconciler) buildConfigMap(cluster *gnmicv1alpha1.Cluster) (*cor
 
 // buildConfigContent builds the gnmic configuration from the cluster and its pipelines
 func (r *ClusterReconciler) buildConfigContent(cluster *gnmicv1alpha1.Cluster) ([]byte, error) {
-	restPort := int32(defaultRestPort)
-	if cluster.Spec.API != nil && cluster.Spec.API.RestPort != 0 {
-		restPort = cluster.Spec.API.RestPort
-	}
+	restPort := naming.RestPort(cluster)
 
 	tlsConfig := gnmic.TLSConfigForClusterPod(cluster)
 	config := map[string]any{
@@ -337,12 +335,12 @@ func (r *ClusterReconciler) buildStatefulSet(cluster *gnmicv1alpha1.Cluster) (*a
 	}
 
 	labels := map[string]string{
-		"app.kubernetes.io/name":       LabelValueName,
-		"app.kubernetes.io/managed-by": LabelValueManagedBy,
-		LabelClusterName:               cluster.Name,
+		"app.kubernetes.io/name":       naming.LabelValueName,
+		"app.kubernetes.io/managed-by": naming.LabelValueManagedBy,
+		naming.LabelClusterName:        cluster.Name,
 	}
 
-	stsName := fmt.Sprintf("%s%s", resourcePrefix, cluster.Name)
+	stsName := naming.StatefulSetName(cluster.Name)
 
 	// base volume mounts for gNMIc container
 	volumeMounts := []corev1.VolumeMount{
@@ -430,7 +428,7 @@ func (r *ClusterReconciler) buildStatefulSet(cluster *gnmicv1alpha1.Cluster) (*a
 
 	// add controller CA volume for mTLS client verification
 	if cluster.Spec.API != nil && cluster.Spec.API.TLS != nil && cluster.Spec.API.TLS.IssuerRef != "" {
-		controllerCACMName := resourcePrefix + cluster.Name + controllerCACMSfx
+		controllerCACMName := naming.ControllerCAConfigMapName(cluster.Name)
 		volumes = append(volumes, corev1.Volume{
 			Name: "controller-ca",
 			VolumeSource: corev1.VolumeSource{
@@ -511,7 +509,7 @@ func (r *ClusterReconciler) buildStatefulSet(cluster *gnmicv1alpha1.Cluster) (*a
 		// add client TLS certificates if issuerRef is configured
 		if cluster.Spec.ClientTLS.IssuerRef != "" {
 			// Single certificate shared by all pods - mounted from a secret
-			clientCertSecretName := fmt.Sprintf("%s%s-client-tls", resourcePrefix, cluster.Name)
+			clientCertSecretName := naming.ClientCertName(cluster.Name)
 
 			if cluster.Spec.ClientTLS.UseCSIDriver {
 				// use cert-manager CSI driver for client certificates
@@ -582,14 +580,14 @@ func (r *ClusterReconciler) buildStatefulSet(cluster *gnmicv1alpha1.Cluster) (*a
 				ServiceName: stsName, // references the headless service
 				Selector: &metav1.LabelSelector{
 					MatchLabels: map[string]string{
-						LabelClusterName: cluster.Name,
+						naming.LabelClusterName: cluster.Name,
 					},
 				},
 				Template: corev1.PodTemplateSpec{
 					ObjectMeta: metav1.ObjectMeta{
 						Labels: labels,
 						Annotations: map[string]string{
-							AnnotationBootstrapConfig: bootstrapConfigHash(configMap.Data),
+							naming.AnnotationBootstrapConfig: bootstrapConfigHash(configMap.Data),
 						},
 					},
 					Spec: corev1.PodSpec{
@@ -619,10 +617,7 @@ func (r *ClusterReconciler) buildStatefulSet(cluster *gnmicv1alpha1.Cluster) (*a
 }
 
 func buildContainerPorts(cluster *gnmicv1alpha1.Cluster) []corev1.ContainerPort {
-	restPort := int32(defaultRestPort)
-	if cluster.Spec.API != nil && cluster.Spec.API.RestPort != 0 {
-		restPort = cluster.Spec.API.RestPort
-	}
+	restPort := naming.RestPort(cluster)
 	ports := []corev1.ContainerPort{
 		{
 			Name:          "rest",

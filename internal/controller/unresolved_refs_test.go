@@ -18,6 +18,7 @@ import (
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 	"github.com/gnmic/operator/internal/gnmic"
+	"github.com/gnmic/operator/internal/naming"
 )
 
 // A ref naming a resource that does not exist must be reported, not dropped. Each
@@ -337,9 +338,9 @@ func statefulSet(readyReplicas int32) *appsv1.StatefulSet {
 		Spec: appsv1.StatefulSetSpec{
 			Replicas:    ptr.To(int32(1)),
 			ServiceName: "gnmic-c1",
-			Selector:    &metav1.LabelSelector{MatchLabels: map[string]string{LabelClusterName: "c1"}},
+			Selector:    &metav1.LabelSelector{MatchLabels: map[string]string{naming.LabelClusterName: "c1"}},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelClusterName: "c1"}},
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{naming.LabelClusterName: "c1"}},
 				Spec: corev1.PodSpec{
 					Containers: []corev1.Container{{Name: "gnmic", Image: "ghcr.io/gnmic/gnmic:test"}},
 				},

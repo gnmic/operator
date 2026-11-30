@@ -35,6 +35,7 @@ import (
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 	"github.com/gnmic/operator/internal/gnmic"
+	"github.com/gnmic/operator/internal/naming"
 	"github.com/gnmic/operator/internal/utils"
 )
 
@@ -104,7 +105,7 @@ func (r *ClusterReconciler) reconcilePrometheusServices(ctx context.Context, clu
 			var outputName string
 			_, outputName = utils.SplitNN(outputNN)              // messy
 			pipelineName, outputName = utils.SplitNN(outputName) // more messy
-			serviceName := PrometheusServiceName(cluster.Name, pipelineName, outputName)
+			serviceName := naming.PrometheusServiceName(cluster.Name, pipelineName, outputName)
 			desiredServiceNames[serviceName] = struct{}{}
 
 			if err := r.reconcilePrometheusService(ctx, cluster, serviceName, outputName, pipelineName, port, urlPath, &outputSpec); err != nil {
@@ -134,8 +135,8 @@ func (r *ClusterReconciler) listPrometheusServicesForCluster(ctx context.Context
 	err := r.List(ctx, &serviceList,
 		client.InNamespace(clusterNamespace),
 		client.MatchingLabels{
-			LabelClusterName: clusterName,
-			LabelServiceType: LabelValueServiceTypePrometheusOutput,
+			naming.LabelClusterName: clusterName,
+			naming.LabelServiceType: naming.LabelValueServiceTypePrometheusOutput,
 		},
 	)
 	if err != nil {
@@ -221,12 +222,12 @@ func (r *ClusterReconciler) buildPrometheusService(cluster *gnmicv1alpha1.Cluste
 
 	// Operator labels and scrape annotations win over user-supplied keys with
 	// the same name so ServiceMonitors and GC ownership stay reliable.
-	labels["app.kubernetes.io/name"] = LabelValueName
-	labels["app.kubernetes.io/managed-by"] = LabelValueManagedBy
-	labels[LabelClusterName] = cluster.Name
-	labels[LabelServiceType] = LabelValueServiceTypePrometheusOutput
-	labels[LabelOutputName] = outputName
-	labels[LabelPipelineName] = pipelineName
+	labels["app.kubernetes.io/name"] = naming.LabelValueName
+	labels["app.kubernetes.io/managed-by"] = naming.LabelValueManagedBy
+	labels[naming.LabelClusterName] = cluster.Name
+	labels[naming.LabelServiceType] = naming.LabelValueServiceTypePrometheusOutput
+	labels[naming.LabelOutputName] = outputName
+	labels[naming.LabelPipelineName] = pipelineName
 	annotations["prometheus.io/scrape"] = "true"
 	annotations["prometheus.io/port"] = strconv.Itoa(int(port))
 	annotations["prometheus.io/path"] = urlPath
@@ -244,7 +245,7 @@ func (r *ClusterReconciler) buildPrometheusService(cluster *gnmicv1alpha1.Cluste
 		Spec: corev1.ServiceSpec{
 			Type: serviceType,
 			Selector: map[string]string{
-				LabelClusterName: cluster.Name,
+				naming.LabelClusterName: cluster.Name,
 			},
 			Ports: []corev1.ServicePort{
 				{

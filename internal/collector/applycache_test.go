@@ -1,4 +1,4 @@
-package controller
+package collector
 
 import (
 	"testing"
@@ -101,11 +101,11 @@ func TestApplyCache_NilIsAlwaysChanged(t *testing.T) {
 // The fingerprint covers the bytes on the wire, so equal payloads compare equal
 // and any difference in what is sent is a difference here.
 func TestFingerprint(t *testing.T) {
-	a := fingerprint([]byte(`{"targets":{}}`))
-	if a != fingerprint([]byte(`{"targets":{}}`)) {
+	a := Fingerprint([]byte(`{"targets":{}}`))
+	if a != Fingerprint([]byte(`{"targets":{}}`)) {
 		t.Fatal("identical bodies produced different fingerprints")
 	}
-	if a == fingerprint([]byte(`{"targets":{"x":null}}`)) {
+	if a == Fingerprint([]byte(`{"targets":{"x":null}}`)) {
 		t.Fatal("different bodies produced the same fingerprint")
 	}
 	if a == "" {

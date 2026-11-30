@@ -5,8 +5,6 @@ import (
 	"testing"
 	"time"
 
-	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
-	"github.com/gnmic/operator/internal/gnmic"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,6 +14,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+
+	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
+	"github.com/gnmic/operator/internal/gnmic"
 )
 
 func TestClusterStatusEqual(t *testing.T) {
@@ -89,13 +90,10 @@ func TestComputeStatusSummary(t *testing.T) {
 	}
 }
 
-func TestParseTargetNameAndStreamKey(t *testing.T) {
+func TestParseTargetName(t *testing.T) {
 	ns, name, ok := parseTargetName("default/router1")
 	if !ok || ns != "default" || name != "router1" {
 		t.Fatalf("parseTargetName = %q %q %v", ns, name, ok)
-	}
-	if key := streamKey("default", "cluster", 2); key != "default/cluster/2" {
-		t.Fatalf("streamKey = %q", key)
 	}
 }
 

@@ -1,4 +1,4 @@
-package controller
+package collector
 
 import (
 	"crypto/tls"
@@ -19,7 +19,7 @@ const (
 	idleConnTimeout = 90 * time.Second
 )
 
-// clientKind selects how a cached client treats connections.
+// Kind selects how a cached client treats connections.
 //
 // The distinction is load-bearing, and was found the hard way: pooling a connection
 // and later handing it to the long-lived SSE stream made that stream drop
@@ -28,20 +28,20 @@ const (
 // subscription -- so a target would briefly report zero streams for no reason anyone
 // asked for. Bisecting the integration suite pinned it to reuse on the streaming
 // path specifically: reuse on the apply path is fine.
-type clientKind int
+type Kind int
 
 const (
-	// clientPooled is for short request/response calls -- the config applies. These
+	// Pooled is for short request/response calls -- the config applies. These
 	// benefit from keep-alive: without it every apply pays a fresh TLS handshake.
-	clientPooled clientKind = iota
-	// clientStreaming is for the SSE target-state stream. The client is still cached
+	Pooled Kind = iota
+	// Streaming is for the SSE target-state stream. The client is still cached
 	// so transports do not churn, but keep-alive is off: a stream that lasts minutes
 	// must never start on a connection that has been sitting in a pool.
-	clientStreaming
+	Streaming
 )
 
-func (k clientKind) timeout() time.Duration {
-	if k == clientStreaming {
+func (k Kind) timeout() time.Duration {
+	if k == Streaming {
 		// The stream is meant to stay open; the periodic poll bounds itself with a
 		// context deadline instead.
 		return 0
@@ -49,7 +49,7 @@ func (k clientKind) timeout() time.Duration {
 	return applyRequestTimeout
 }
 
-// clientCache hands out one *http.Client per cluster.
+// ClientCache hands out one *http.Client per cluster.
 //
 // Both reconcilers used to construct a fresh http.Transport on every pass and drop
 // it. Nothing called CloseIdleConnections and the transports carried no idle timeout,
@@ -61,7 +61,7 @@ func (k clientKind) timeout() time.Duration {
 // The client's own certificate is resolved per handshake by TLSMaterial, so a rotated
 // keypair never invalidates anything here. Only material the tls.Config captures by
 // value -- the trust pool -- carries a revision, and only a change to that rebuilds.
-type clientCache struct {
+type ClientCache struct {
 	mu      sync.Mutex
 	entries map[string]*cachedClient
 }
@@ -72,11 +72,11 @@ type cachedClient struct {
 	transport *http.Transport
 }
 
-func newClientCache() *clientCache {
-	return &clientCache{entries: make(map[string]*cachedClient)}
+func NewClientCache() *ClientCache {
+	return &ClientCache{entries: make(map[string]*cachedClient)}
 }
 
-// get returns the cached client for key while revision still matches, and otherwise
+// Get returns the cached client for key while revision still matches, and otherwise
 // calls build to make a replacement.
 //
 // build is only invoked on a miss: parsing PEM and assembling a cert pool is the
@@ -85,7 +85,7 @@ func newClientCache() *clientCache {
 //
 // A nil cache builds every time, so a reconciler constructed without one (tests)
 // keeps working rather than panicking.
-func (c *clientCache) get(key, revision string, kind clientKind, build func() (*tls.Config, error)) (*http.Client, error) {
+func (c *ClientCache) Get(key, revision string, kind Kind, build func() (*tls.Config, error)) (*http.Client, error) {
 	if c != nil {
 		c.mu.Lock()
 		if entry, ok := c.entries[key]; ok && entry.revision == revision {
@@ -118,9 +118,9 @@ func (c *clientCache) get(key, revision string, kind clientKind, build func() (*
 	return client, nil
 }
 
-// evict drops one cluster's client and closes what it still holds. Called when a
+// Evict drops one cluster's client and closes what it still holds. Called when a
 // Cluster goes away, so entries do not accumulate for clusters that no longer exist.
-func (c *clientCache) evict(key string) {
+func (c *ClientCache) Evict(key string) {
 	if c == nil {
 		return
 	}
@@ -132,14 +132,14 @@ func (c *clientCache) evict(key string) {
 	}
 }
 
-func newTLSClient(tlsConfig *tls.Config, kind clientKind) (*http.Client, *http.Transport) {
+func newTLSClient(tlsConfig *tls.Config, kind Kind) (*http.Client, *http.Transport) {
 	transport := &http.Transport{
 		TLSClientConfig: tlsConfig,
 		IdleConnTimeout: idleConnTimeout,
-		// Off for streaming: see clientKind. This prevents *reuse* of a connection
+		// Off for streaming: see Kind. This prevents *reuse* of a connection
 		// once a request finishes; it does not shorten the request itself, so the
 		// SSE stream still stays open for as long as the server holds it.
-		DisableKeepAlives: kind == clientStreaming,
+		DisableKeepAlives: kind == Streaming,
 	}
 	return &http.Client{Timeout: kind.timeout(), Transport: transport}, transport
 }

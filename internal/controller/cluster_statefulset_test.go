@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
+	"github.com/gnmic/operator/internal/naming"
 )
 
 // Editing the REST port and an existing environment variable must update the
@@ -40,7 +41,7 @@ func TestStartupSettingsReachRunningStatefulSet(t *testing.T) {
 	if got := envValue(first, "COLLECTOR_MODE"); got != "old" {
 		t.Fatalf("initial env = %q, want old", got)
 	}
-	firstHash := first.Spec.Template.Annotations[AnnotationBootstrapConfig]
+	firstHash := first.Spec.Template.Annotations[naming.AnnotationBootstrapConfig]
 	if firstHash == "" {
 		t.Fatal("bootstrap annotation was not set")
 	}
@@ -57,7 +58,7 @@ func TestStartupSettingsReachRunningStatefulSet(t *testing.T) {
 	if got := envValue(second, "COLLECTOR_MODE"); got != "new" {
 		t.Fatalf("env = %q, want new", got)
 	}
-	secondHash := second.Spec.Template.Annotations[AnnotationBootstrapConfig]
+	secondHash := second.Spec.Template.Annotations[naming.AnnotationBootstrapConfig]
 	if secondHash == "" || secondHash == firstHash {
 		t.Fatalf("bootstrap annotation = %q, want a new checksum", secondHash)
 	}
@@ -80,7 +81,7 @@ func TestStartupSettingsReachRunningStatefulSet(t *testing.T) {
 	if third.ResourceVersion != rv {
 		t.Fatalf("unchanged spec updated the statefulset: %s -> %s", rv, third.ResourceVersion)
 	}
-	if third.Spec.Template.Annotations[AnnotationBootstrapConfig] != secondHash {
+	if third.Spec.Template.Annotations[naming.AnnotationBootstrapConfig] != secondHash {
 		t.Fatal("bootstrap annotation changed without a config change")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/gnmic/operator/internal/gnmic"
+	"github.com/gnmic/operator/internal/naming"
 )
 
 // NewClusterReconcilerForTest returns a ClusterReconciler with an initialized plan cache.
@@ -62,5 +63,5 @@ func (r *ClusterReconciler) cleanupPlan(namespace, name string) {
 	r.Applied.InvalidateCluster(namespace, name)
 	// The HTTP client goes with them, closing whatever it still holds open to pods
 	// that no longer exist.
-	r.clients.evict(clusterKey(namespace, name))
+	r.clients.Evict(naming.ClusterKey(namespace, name))
 }

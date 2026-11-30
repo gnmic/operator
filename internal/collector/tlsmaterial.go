@@ -1,4 +1,4 @@
-package controller
+package collector
 
 import (
 	"context"
@@ -28,7 +28,7 @@ const caReloadBackstop = time.Minute
 // presents to collector pods, and the CA bundle it trusts — and keeps both current
 // from disk so nothing on the reconcile path has to read them.
 //
-// Before this, every call to createHTTPClient re-read both files and re-parsed the
+// Before this, every HTTP client construction re-read both files and re-parsed the
 // keypair, purely so a rotation would eventually be noticed. That made rotation
 // detection a side effect of polling: nothing watched the files, so a new certificate
 // took up to a full reconcile interval to apply, and every reconcile in between paid

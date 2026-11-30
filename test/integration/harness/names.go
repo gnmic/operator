@@ -10,7 +10,7 @@ import (
 )
 
 // Labels the operator puts on the objects it owns. Mirrors
-// internal/controller/const.go; kept here so suites do not import internal
+// internal/naming/labels.go; kept here so suites do not import internal
 // packages, and so a rename in the operator breaks in exactly one place.
 const (
 	LabelClusterName           = "operator.gnmic.dev/cluster"
@@ -47,7 +47,7 @@ func ControllerCAConfigMap(cluster string) string {
 	return resourcePrefix + cluster + "-controller-ca"
 }
 
-// PromServiceName mirrors controller.PrometheusServiceName, including the
+// PromServiceName mirrors naming.PrometheusServiceName, including the
 // cut-and-hash applied when the joined name exceeds the 63-character Service
 // limit.
 func PromServiceName(cluster, pipeline, output string) string {

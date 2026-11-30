@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
+	"github.com/gnmic/operator/internal/collector"
 	"github.com/gnmic/operator/internal/gnmic"
 )
 
@@ -51,23 +52,20 @@ type ClusterReconciler struct {
 	// plan is not re-POSTed to every pod on every reconcile. Shared with the
 	// TargetState controller, which invalidates a pod's entry when its SSE
 	// stream drops or connects. Nil disables the short-circuit.
-	Applied *ApplyCache
+	Applied *collector.ApplyCache
 
 	// clients keeps one HTTP client per cluster so an apply reuses its
 	// connections instead of building a transport per reconcile. Nil builds a
 	// fresh client every time.
-	clients *clientCache
+	clients *collector.ClientCache
 
 	// TLS holds the operator's own certificate and CA, kept current by file
 	// watchers so no reconcile has to read them.
-	TLS *TLSMaterial
+	TLS *collector.TLSMaterial
 }
 
 const (
-	resourcePrefix    = "gnmic-"
-	clusterFinalizer  = "operator.gnmic.dev/cluster-finalizer"
-	defaultRestPort   = 7890
-	controllerCACMSfx = "-controller-ca"
+	clusterFinalizer = "operator.gnmic.dev/cluster-finalizer"
 
 	// readinessBackstopInterval is how often to re-check StatefulSet readiness when it is
 	// not yet satisfied. Readiness changes already arrive via the Owns(&appsv1.StatefulSet{})
@@ -218,7 +216,7 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 func (r *ClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	r.m = &sync.RWMutex{}
 	r.plans = make(map[string]*gnmic.ApplyPlan)
-	r.clients = newClientCache()
+	r.clients = collector.NewClientCache()
 
 	specOrLabelsPredicate := generationOrLabelsChangedPredicate{}
 	return ctrl.NewControllerManagedBy(mgr).

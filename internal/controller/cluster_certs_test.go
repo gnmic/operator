@@ -20,6 +20,7 @@ import (
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 	"github.com/gnmic/operator/internal/gnmic"
+	"github.com/gnmic/operator/internal/naming"
 )
 
 func tlsCluster(replicas int32) *gnmicv1alpha1.Cluster {
@@ -50,10 +51,10 @@ func TestServerCertificatesAreClusterScoped(t *testing.T) {
 			t.Errorf("api DNSNames lack %q: %v", want, api.Spec.DNSNames)
 		}
 	}
-	if api.Labels[LabelCertType] != LabelValueCertTypeAPI {
+	if api.Labels[naming.LabelCertType] != naming.LabelValueCertTypeAPI {
 		t.Errorf("api certificate lacks cert-type label: %v", api.Labels)
 	}
-	if _, perPod := api.Spec.SecretTemplate.Labels[LabelPodName]; perPod {
+	if _, perPod := api.Spec.SecretTemplate.Labels[naming.LabelPodName]; perPod {
 		t.Errorf("api Secret template carries a pod label: %v", api.Spec.SecretTemplate.Labels)
 	}
 
@@ -66,7 +67,7 @@ func TestServerCertificatesAreClusterScoped(t *testing.T) {
 			t.Errorf("tunnel DNSNames lack %q: %v", want, tunnel.Spec.DNSNames)
 		}
 	}
-	if tunnel.Labels[LabelCertType] != LabelValueCertTypeTunnel {
+	if tunnel.Labels[naming.LabelCertType] != naming.LabelValueCertTypeTunnel {
 		t.Errorf("tunnel certificate lacks cert-type label: %v", tunnel.Labels)
 	}
 
@@ -155,16 +156,16 @@ func TestLegacyPodCertificatesRemoved(t *testing.T) {
 	}
 	cluster := tlsCluster(1)
 	cluster.UID = "cluster-uid"
-	clusterLabels := map[string]string{LabelClusterName: "c1"}
+	clusterLabels := map[string]string{naming.LabelClusterName: "c1"}
 	cert := func(name string, labels map[string]string) *certmanagerv1.Certificate {
 		return &certmanagerv1.Certificate{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "telemetry", UID: types.UID(name), Labels: labels}}
 	}
 	secret := func(name string, labels map[string]string) *corev1.Secret {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "telemetry", Labels: labels}}
 	}
-	legacyLabels := map[string]string{LabelClusterName: "c1", LabelPodName: "gnmic-c1-0"}
-	tunnelLabels := map[string]string{LabelClusterName: "c1", LabelCertType: LabelValueCertTypeTunnel}
-	apiLabels := map[string]string{LabelClusterName: "c1", LabelCertType: LabelValueCertTypeAPI}
+	legacyLabels := map[string]string{naming.LabelClusterName: "c1", naming.LabelPodName: "gnmic-c1-0"}
+	tunnelLabels := map[string]string{naming.LabelClusterName: "c1", naming.LabelCertType: naming.LabelValueCertTypeTunnel}
+	apiLabels := map[string]string{naming.LabelClusterName: "c1", naming.LabelCertType: naming.LabelValueCertTypeAPI}
 	legacyPod := cert("gnmic-c1-0-tls", clusterLabels)
 	legacyTunnel := cert("gnmic-c1-1-tunnel-tls", tunnelLabels)
 	for _, owned := range []*certmanagerv1.Certificate{legacyPod, legacyTunnel} {
@@ -176,13 +177,13 @@ func TestLegacyPodCertificatesRemoved(t *testing.T) {
 		// legacy per-pod objects: go. They carry the Cluster controller reference
 		// the operator set when it issued them.
 		legacyPod, secret("gnmic-c1-0-tls", legacyLabels),
-		legacyTunnel, secret("gnmic-c1-1-tunnel-tls", map[string]string{LabelClusterName: "c1", LabelPodName: "gnmic-c1-1", LabelCertType: LabelValueCertTypeTunnel}),
+		legacyTunnel, secret("gnmic-c1-1-tunnel-tls", map[string]string{naming.LabelClusterName: "c1", naming.LabelPodName: "gnmic-c1-1", naming.LabelCertType: naming.LabelValueCertTypeTunnel}),
 		// current objects: stay
 		cert("gnmic-c1-api-tls", apiLabels), secret("gnmic-c1-api-tls", apiLabels),
 		cert("gnmic-c1-tunnel-tls", tunnelLabels), secret("gnmic-c1-tunnel-tls", tunnelLabels),
-		cert("gnmic-c1-client-tls", map[string]string{LabelClusterName: "c1", LabelCertType: LabelValueCertTypeClient}),
+		cert("gnmic-c1-client-tls", map[string]string{naming.LabelClusterName: "c1", naming.LabelCertType: naming.LabelValueCertTypeClient}),
 		// another cluster's legacy object: not ours
-		cert("gnmic-c2-0-tls", map[string]string{LabelClusterName: "c2"}),
+		cert("gnmic-c2-0-tls", map[string]string{naming.LabelClusterName: "c2"}),
 	).Build()
 	r := &ClusterReconciler{Client: cl, Scheme: scheme}
 
