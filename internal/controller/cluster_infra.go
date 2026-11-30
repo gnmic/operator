@@ -29,7 +29,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -144,27 +143,13 @@ func (r *ClusterReconciler) reconcileTunnelService(ctx context.Context, cluster 
 	return nil
 }
 
-// cleanupTunnelService deletes the tunnel service for a cluster
+// cleanupTunnelService deletes the tunnel service controlled by a cluster.
 func (r *ClusterReconciler) cleanupTunnelService(ctx context.Context, cluster *gnmicv1alpha1.Cluster) error {
-	logger := log.FromContext(ctx)
-
 	serviceName := fmt.Sprintf("%s%s-grpc-tunnel", resourcePrefix, cluster.Name)
-	service := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      serviceName,
-			Namespace: cluster.Namespace,
-		},
-	}
-
-	err := r.Delete(ctx, service)
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	logger.Info("deleted tunnel service", "service", serviceName)
-	return nil
+	return r.deleteOwnedByName(ctx, &corev1.Service{}, types.NamespacedName{
+		Name:      serviceName,
+		Namespace: cluster.Namespace,
+	}, clusterOwnerOf(cluster))
 }
 
 // reconcileControllerCA syncs the controller's CA certificate to the cluster's namespace
@@ -224,16 +209,13 @@ func (r *ClusterReconciler) reconcileControllerCA(ctx context.Context, cluster *
 	return nil
 }
 
-// cleanupControllerCA removes the controller CA configmap when the cluster is deleted
+// cleanupControllerCA removes the controller CA configmap controlled by the cluster.
 func (r *ClusterReconciler) cleanupControllerCA(ctx context.Context, cluster *gnmicv1alpha1.Cluster) error {
 	cmName := resourcePrefix + cluster.Name + controllerCACMSfx
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      cmName,
-			Namespace: cluster.Namespace,
-		},
-	}
-	return client.IgnoreNotFound(r.Delete(ctx, cm))
+	return r.deleteOwnedByName(ctx, &corev1.ConfigMap{}, types.NamespacedName{
+		Name:      cmName,
+		Namespace: cluster.Namespace,
+	}, clusterOwnerOf(cluster))
 }
 
 func (r *ClusterReconciler) reconcileHeadlessService(ctx context.Context, cluster *gnmicv1alpha1.Cluster) error {
