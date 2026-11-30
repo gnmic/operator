@@ -160,6 +160,8 @@ operator never writes Secrets; remove them once the rollout is complete:
 kubectl delete secrets -l operator.gnmic.dev/cluster=my-cluster,operator.gnmic.dev/pod-name
 ```
 
+See the [changelog]({{< relref "changelog" >}}) for the certificate names and the clients that need a new DNS name.
+
 ### Controller CA Distribution
 
 The operator syncs its CA certificate to the cluster namespace:
