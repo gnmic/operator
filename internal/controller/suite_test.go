@@ -45,22 +45,19 @@ var cfg *rest.Config
 var k8sClient client.Client
 var testEnv *envtest.Environment
 
+// envtestAssetsDir finds the kube-apiserver and etcd binaries: KUBEBUILDER_ASSETS when
+// set (`make test` sets it), otherwise whatever `make envtest` left under bin/k8s, so a
+// plain `go test` or an IDE run works too.
 func envtestAssetsDir() string {
-	candidates := []string{
-		filepath.Join("..", "..", "bin", "k8s",
-			fmt.Sprintf("1.28.3-%s-%s", runtime.GOOS, runtime.GOARCH)),
-		filepath.Join(os.Getenv("HOME"), ".local", "share", "kubebuilder-envtest", "k8s",
-			fmt.Sprintf("1.28.3-%s-%s", runtime.GOOS, runtime.GOARCH)),
-	}
 	if fromEnv := os.Getenv("KUBEBUILDER_ASSETS"); fromEnv != "" {
-		candidates = append([]string{fromEnv}, candidates...)
+		return fromEnv
 	}
-	for _, dir := range candidates {
-		if _, err := os.Stat(filepath.Join(dir, "etcd")); err == nil {
-			return dir
-		}
+	installed, _ := filepath.Glob(filepath.Join("..", "..", "bin", "k8s",
+		fmt.Sprintf("*-%s-%s", runtime.GOOS, runtime.GOARCH), "etcd"))
+	if len(installed) == 0 {
+		return ""
 	}
-	return ""
+	return filepath.Dir(installed[len(installed)-1])
 }
 
 func envtestAvailable() bool {
@@ -68,11 +65,8 @@ func envtestAvailable() bool {
 }
 
 func TestControllers(t *testing.T) {
-	if os.Getenv("RUN_CONTROLLER_INTEGRATION_TESTS") != "1" {
-		t.Skip("skipping controller integration tests; set RUN_CONTROLLER_INTEGRATION_TESTS=1 to enable")
-	}
 	if !envtestAvailable() {
-		t.Skip("envtest binaries not installed; run make setup-envtest")
+		t.Skip("envtest binaries not installed; run make test")
 	}
 	RegisterFailHandler(Fail)
 
@@ -88,9 +82,6 @@ var _ = BeforeSuite(func() {
 		ErrorIfCRDPathMissing: true,
 
 		BinaryAssetsDirectory: envtestAssetsDir(),
-	}
-	if testEnv.BinaryAssetsDirectory == "" {
-		Skip("envtest binaries not installed; run make setup-envtest")
 	}
 
 	var err error

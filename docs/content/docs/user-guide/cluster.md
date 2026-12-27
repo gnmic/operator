@@ -501,10 +501,22 @@ status:
 
 | Type | Description |
 |------|-------------|
-| `Ready` | True when all replicas are ready and configured |
+| `Ready` | True when all replicas are ready and configured. False as soon as a replica is lost, a certificate is pending or the configuration cannot be applied; the message says which |
 | `CertificatesReady` | True when TLS certificates are issued (only present if TLS enabled) |
-| `ConfigApplied` | True when configuration is successfully applied to all pods |
+| `ConfigApplied` | True when the current configuration is applied to all pods. When False, the reason says why (see below) |
 | `CapacityExhausted` | True when some targets could not be assigned because all pods are at capacity |
+
+`ConfigApplied` is False with one of these reasons. In every case, pods that are
+already running keep collecting with the configuration they have.
+
+| Reason | Meaning |
+|--------|---------|
+| `WaitingForCertificates` | cert-manager has not issued a certificate the pods need |
+| `WaitingForPods` | Not all replicas are ready yet |
+| `NoSubscriptions` | Pipelines select targets but no subscriptions |
+| `UnresolvedReferences` | Every pipeline references a resource that does not exist |
+| `ReconcileFailed` | An error stopped the operator before it could apply the configuration, such as a missing credentials Secret |
+| `ConfigurationFailed` | A pod rejected the configuration or could not be reached |
 
 ## Scaling
 

@@ -29,6 +29,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 )
 
 //go:embed manifests/gnmi-gen.yaml
@@ -361,6 +363,42 @@ func (s *Suite) Dump(w io.Writer) {
 		}
 	}
 
+	var clusters gnmicv1alpha1.ClusterList
+	if err := s.K8s.Client.List(ctx, &clusters, client.InNamespace(s.Namespace)); err == nil {
+		fmt.Fprintf(w, "\n-- clusters --\n")
+		for _, c := range clusters.Items {
+			fmt.Fprintf(w, "  %-20s generation=%d ready=%d pipelines=%d targets=%d unassigned=%d\n", c.Name, c.Generation,
+				c.Status.ReadyReplicas, c.Status.PipelinesCount, c.Status.TargetsCount, c.Status.UnassignedTargets)
+			dumpConditions(w, c.Status.Conditions)
+		}
+	}
+	var pipelines gnmicv1alpha1.PipelineList
+	if err := s.K8s.Client.List(ctx, &pipelines, client.InNamespace(s.Namespace)); err == nil {
+		fmt.Fprintf(w, "\n-- pipelines --\n")
+		for _, p := range pipelines.Items {
+			fmt.Fprintf(w, "  %-20s generation=%d status=%s\n", p.Name, p.Generation, p.Status.Status)
+			dumpConditions(w, p.Status.Conditions)
+		}
+	}
+	// An operator restart refuses webhook calls for a while and fails whatever test is
+	// running, so say so here rather than leave "connection refused" unexplained.
+	if pods, err := s.K8s.listOperatorPods(); err == nil {
+		fmt.Fprintf(w, "\n-- operator --\n")
+		for _, p := range pods {
+			for _, cs := range p.Status.ContainerStatuses {
+				fmt.Fprintf(w, "  %-45s ready=%t restarts=%d\n", p.Name, cs.Ready, cs.RestartCount)
+				if last := cs.LastTerminationState.Terminated; last != nil {
+					fmt.Fprintf(w, "      last exit at %s: %s (code %d); see kubectl -n %s logs %s --previous\n",
+						last.FinishedAt.Format(time.RFC3339), last.Reason, last.ExitCode, p.Namespace, p.Name)
+				}
+			}
+		}
+	}
+	fmt.Fprintf(w, "\n-- operator log, lines for this namespace --\n")
+	for _, line := range lastLinesContaining(s.K8s.operatorLogs(10*time.Minute), s.Namespace, 40) {
+		fmt.Fprintf(w, "  %s\n", line)
+	}
+
 	if s.GnmiGen != nil {
 		fmt.Fprintf(w, "\n-- gnmi-gen targets --\n")
 		if targets, err := s.GnmiGen.Targets(); err == nil {
@@ -378,6 +416,24 @@ func (s *Suite) Dump(w io.Writer) {
 	}
 	fmt.Fprintf(w, "\nRe-run with KEEP_NS=1 to inspect the namespace live.\n")
 	fmt.Fprintf(w, "===== end diagnostics =====\n\n")
+}
+
+func dumpConditions(w io.Writer, conds []metav1.Condition) {
+	for _, c := range conds {
+		fmt.Fprintf(w, "      %s=%s reason=%s observedGeneration=%d message=%q\n",
+			c.Type, c.Status, c.Reason, c.ObservedGeneration, c.Message)
+	}
+}
+
+// lastLinesContaining returns at most limit lines of text that contain substr.
+func lastLinesContaining(text, substr string, limit int) []string {
+	var lines []string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, substr) {
+			lines = append(lines, line)
+		}
+	}
+	return lines[max(0, len(lines)-limit):]
 }
 
 // namespaceFor derives a suite's namespace from its numeric prefix, so

@@ -21,6 +21,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 
@@ -335,6 +336,66 @@ func TestCluster008_DeletingClusterGarbageCollects(t *testing.T) {
 	if p := s.K8s.Pipeline(t, name); p.Name == "" {
 		t.Error("Pipeline was garbage-collected along with the Cluster")
 	}
+}
+
+// TestCluster009_FailedRolloutIsReported checks a pod that cannot start shows up in the
+// Cluster status, and that the status recovers with it.
+//
+// An image that does not exist is a pod loss that lasts: a deleted pod is back within
+// seconds, too fast to assert on. The StatefulSet replaces one pod, then stops, so the
+// other keeps running throughout.
+func TestCluster009_FailedRolloutIsReported(t *testing.T) {
+	const name = "badroll"
+	newCluster(t, name, 2, defaultRestPort, 0)
+	s.K8s.WaitReadyPods(t, name, 2, harness.Long)
+	s.K8s.ApplyFile(t, "fixtures/counters.yaml", map[string]any{"Tag": name, "Cluster": name})
+	harness.WaitClusterCounts(t, s.K8s, name, harness.ClusterCounts{TargetsCount: harness.I32(2)})
+	harness.WaitClusterReady(t, s.K8s, name)
+
+	s.K8s.Patch(t, s.K8s.Cluster(t, name), `{"spec":{"image":"gnmic.invalid/gnmic:missing"}}`)
+
+	harness.WaitClusterCounts(t, s.K8s, name, harness.ClusterCounts{ReadyReplicas: harness.I32(1)})
+	harness.WaitClusterCondition(t, s.K8s, name, harness.CondReady, metav1.ConditionFalse, harness.Medium)
+	harness.WaitClusterCondition(t, s.K8s, name, harness.CondConfigApplied, metav1.ConditionFalse, harness.Short)
+	harness.Consistently(t, 5*time.Second, time.Second, "status describing the stuck rollout", func() (bool, string) {
+		st := s.K8s.Cluster(t, name).Status
+		cond := meta.FindStatusCondition(st.Conditions, harness.CondReady)
+		return st.ReadyReplicas == 1 && st.TargetsCount == 2 && cond != nil && cond.Status == metav1.ConditionFalse,
+			fmt.Sprintf("readyReplicas=%d targetsCount=%d Ready=%+v", st.ReadyReplicas, st.TargetsCount, cond)
+	})
+
+	s.K8s.Patch(t, s.K8s.Cluster(t, name), fmt.Sprintf(`{"spec":{"image":%q}}`, harness.GnmicImage()))
+	harness.Wait(t, harness.Medium, "StatefulSet to go back to the working image", func() (bool, string) {
+		image := containerNamed(t, s.K8s.StatefulSet(t, harness.StatefulSetName(name)), collectorCtr).Image
+		return image == harness.GnmicImage(), "image is " + image
+	})
+	// With ordered pod management a StatefulSet waits for the broken pod to become
+	// ready before it replaces it, so reverting the template needs this push:
+	// https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#forced-rollback
+	for _, p := range s.K8s.ClusterPods(t, name) {
+		if p.Spec.Containers[0].Image != harness.GnmicImage() {
+			s.K8s.DeleteNow(t, &p)
+		}
+	}
+	s.K8s.WaitReadyPods(t, name, 2, harness.Long)
+	harness.WaitClusterCounts(t, s.K8s, name, harness.ClusterCounts{ReadyReplicas: harness.I32(2)})
+	harness.WaitClusterReady(t, s.K8s, name)
+	assertStaysReady(t, name)
+}
+
+// TestCluster010_UnstartableClusterHasStatus checks a Cluster that has never been healthy
+// says so, rather than showing no conditions at all.
+func TestCluster010_UnstartableClusterHasStatus(t *testing.T) {
+	const name = "badimage"
+	s.K8s.ApplyFile(t, "fixtures/cluster.yaml", map[string]any{
+		"Name":     name,
+		"Image":    "gnmic.invalid/gnmic:missing",
+		"Replicas": 1,
+		"RestPort": defaultRestPort,
+		"GnmiPort": 0,
+	})
+	harness.WaitClusterCondition(t, s.K8s, name, harness.CondReady, metav1.ConditionFalse, harness.Short)
+	harness.WaitClusterCondition(t, s.K8s, name, harness.CondConfigApplied, metav1.ConditionFalse, harness.Short)
 }
 
 // --- helpers -------------------------------------------------------------
