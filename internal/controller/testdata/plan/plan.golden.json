@@ -1,0 +1,191 @@
+{
+  "targets": {
+    "default/leaf1": {
+      "name": "default/leaf1",
+      "address": "10.0.0.1:57400",
+      "username": "admin",
+      "password": "secret",
+      "timeout": 10000000000,
+      "skip-verify": true,
+      "subscriptions": [
+        "default/core/counters",
+        "default/edge/counters",
+        "default/edge/state"
+      ],
+      "retry-timer": 2000000000,
+      "encoding": "JSON_IETF"
+    },
+    "default/leaf2": {
+      "name": "default/leaf2",
+      "address": "10.0.0.2:57400",
+      "username": "admin",
+      "password": "secret",
+      "timeout": 10000000000,
+      "skip-verify": true,
+      "subscriptions": [
+        "default/core/counters"
+      ],
+      "retry-timer": 2000000000,
+      "encoding": "JSON_IETF"
+    },
+    "default/spine1": {
+      "name": "default/spine1",
+      "address": "10.0.0.3:57400",
+      "username": "admin",
+      "password": "secret",
+      "timeout": 10000000000,
+      "skip-verify": true,
+      "subscriptions": [
+        "default/core/counters"
+      ],
+      "retry-timer": 2000000000,
+      "encoding": "JSON_IETF"
+    }
+  },
+  "current-target-assignment": {
+    "1": {
+      "default/leaf1": {}
+    }
+  },
+  "subscriptions": {
+    "default/core/counters": {
+      "name": "default/core/counters",
+      "paths": [
+        "/interface/statistics"
+      ],
+      "mode": "STREAM",
+      "stream-mode": "SAMPLE",
+      "encoding": "JSON_IETF",
+      "sample-interval": 10000000000,
+      "outputs": [
+        "default/core/bus",
+        "default/core/prom"
+      ]
+    },
+    "default/edge/counters": {
+      "name": "default/edge/counters",
+      "paths": [
+        "/interface/statistics"
+      ],
+      "mode": "STREAM",
+      "stream-mode": "SAMPLE",
+      "encoding": "JSON_IETF",
+      "sample-interval": 10000000000,
+      "outputs": [
+        "default/edge/pinned",
+        "default/edge/prom"
+      ]
+    },
+    "default/edge/state": {
+      "name": "default/edge/state",
+      "paths": [
+        "/interface/oper-state",
+        "/system/name"
+      ],
+      "mode": "STREAM",
+      "stream-mode": "ON_CHANGE",
+      "outputs": [
+        "default/edge/pinned",
+        "default/edge/prom"
+      ]
+    }
+  },
+  "outputs": {
+    "default/core/bus": {
+      "address": "nats://nats.default.svc.cluster.local:4222",
+      "event-processors": [
+        "default/core/zz-first",
+        "default/core/aa-selected",
+        "default/core/bb-selected"
+      ],
+      "subject": "telemetry",
+      "type": "nats"
+    },
+    "default/core/prom": {
+      "event-processors": [
+        "default/core/zz-first",
+        "default/core/aa-selected",
+        "default/core/bb-selected"
+      ],
+      "listen": ":10619",
+      "path": "/telemetry",
+      "type": "prometheus"
+    },
+    "default/edge/pinned": {
+      "listen": ":9900",
+      "path": "/metrics",
+      "type": "prometheus"
+    },
+    "default/edge/prom": {
+      "listen": ":10209",
+      "path": "/telemetry",
+      "type": "prometheus"
+    }
+  },
+  "inputs": {
+    "default/edge/feed": {
+      "address": "nats://feed:4222",
+      "event-processors": [
+        "default/edge/zz-first"
+      ],
+      "outputs": [
+        "default/edge/pinned",
+        "default/edge/prom"
+      ],
+      "type": "nats"
+    }
+  },
+  "processors": {
+    "default/core/aa-selected": {
+      "event-convert": {
+        "type": "int",
+        "value-names": [
+          ".*octets$"
+        ]
+      }
+    },
+    "default/core/bb-selected": {
+      "event-strings": {
+        "transforms": [
+          {
+            "path-base": {
+              "apply-on": "name"
+            }
+          }
+        ],
+        "value-names": [
+          ".*"
+        ]
+      }
+    },
+    "default/core/zz-first": {
+      "event-drop": {
+        "condition": ".x"
+      }
+    },
+    "default/edge/zz-first": {
+      "event-drop": {
+        "condition": ".x"
+      }
+    }
+  },
+  "tunnel-target-matches": {
+    "default/branches": {
+      "type": "GNMI_GNOI",
+      "id": "branch-.*",
+      "config": {
+        "username": "admin",
+        "password": "secret",
+        "timeout": 10000000000,
+        "skip-verify": true,
+        "retry-timer": 2000000000,
+        "encoding": "JSON_IETF"
+      }
+    }
+  },
+  "prometheus-output-ports": {
+    "default/core/prom": 10619,
+    "default/edge/pinned": 9900,
+    "default/edge/prom": 10209
+  }
+}

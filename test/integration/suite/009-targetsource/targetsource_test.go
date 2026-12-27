@@ -36,6 +36,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -469,11 +471,19 @@ func TestTS007_SuspendStopsRunsResumeCatchesUp(t *testing.T) {
 }
 
 // TestTS008_MissingConfigMapStallsUntilCreated: a source naming a ConfigMap
-// that does not exist is Stalled -- a retry cannot fix it -- and recovers the
-// moment the ConfigMap appears, with no edit to the TargetSource.
+// that does not exist is accepted with a warning and is Stalled -- a retry
+// cannot fix it -- and recovers the moment the ConfigMap appears, with no edit
+// to the TargetSource.
 func TestTS008_MissingConfigMapStallsUntilCreated(t *testing.T) {
 	const src, cm = "late", "late-inventory"
+	before := len(s.K8s.APIWarnings())
 	applyConfigMapSource(t, src, cm, false, 0)
+	warned := s.K8s.APIWarnings()[before:]
+	if !slices.ContainsFunc(warned, func(w string) bool {
+		return strings.Contains(w, fmt.Sprintf("ConfigMap %q does not exist", cm))
+	}) {
+		t.Errorf("no warning about the missing ConfigMap %q, got %q", cm, warned)
+	}
 	ts := waitCondition(t, src, condStalled, metav1.ConditionTrue, reasonConfigMapMissing)
 	if ts.Status.ConsecutiveFailures == 0 || ts.Status.LastError == "" {
 		t.Errorf("stalled status not recorded: %+v", ts.Status)

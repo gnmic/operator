@@ -239,11 +239,13 @@ type applyOutcome struct {
 	err error
 	// unassignedTargets is how many targets found no pod with capacity.
 	unassignedTargets int32
-	// suppressed is true when nothing was sent because every pipeline was skipped
-	// for unresolved references; the pods keep the configuration they already hold.
+	// suppressed is true when nothing was sent because every pipeline was skipped;
+	// the pods keep the configuration they already hold.
 	suppressed bool
-	// skippedPipelines is the number of pipelines left out for unresolved references.
+	// skippedPipelines is the number of pipelines left out of the plan, and
+	// invalidPipelines how many of those for more than unresolved references.
 	skippedPipelines int
+	invalidPipelines int
 	// numPods is how many pods the plan was distributed over.
 	numPods int
 	// blocked is set when the pass ended before the apply, and says why.
@@ -266,7 +268,8 @@ func (r *ClusterReconciler) applyPlan(ctx context.Context, cluster *gnmicv1alpha
 	logger := log.FromContext(ctx)
 	outcome := applyOutcome{
 		suppressed:       resolved.suppressApply(),
-		skippedPipelines: resolved.skipped,
+		skippedPipelines: len(resolved.skipped),
+		invalidPipelines: resolved.invalid,
 	}
 
 	// only apply new config when all desired replicas are ready

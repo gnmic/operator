@@ -487,21 +487,12 @@ func (b *PlanBuilder) assignPrometheusOutputPorts(plan *ApplyPlan) error {
 		if t, _ := cfg["type"].(string); t != PrometheusOutputType {
 			continue
 		}
-		raw, ok := cfg["listen"]
-		if !ok || raw == nil {
-			unpinned = append(unpinned, outputNN)
-			continue
-		}
-		listen, ok := raw.(string)
-		if !ok {
-			return fmt.Errorf("output %q: listen must be a string, got %T", outputNN, raw)
-		}
-		port, err := ParseListenPort(listen)
+		port, err := prometheusListenPort(cfg)
 		if err != nil {
 			return fmt.Errorf("output %q: %w", outputNN, err)
 		}
 		if port == 0 {
-			// listen present but empty -- treat as unset rather than binding :0
+			// listen absent, or present but empty -- treat as unset rather than binding :0
 			unpinned = append(unpinned, outputNN)
 			continue
 		}

@@ -173,6 +173,10 @@ func TestParseListenPort(t *testing.T) {
 		{"", 0, false},
 		{"9804", 0, true},
 		{":abc", 0, true},
+		{":0", 0, false},
+		{":65535", 65535, false},
+		{":65536", 0, true},
+		{":-1", 0, true},
 	} {
 		got, err := ParseListenPort(tc.in)
 		if (err != nil) != tc.wantErr {

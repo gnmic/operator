@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,6 +28,8 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 )
@@ -41,6 +45,33 @@ type K8s struct {
 	RestCfg   *rest.Config
 	Namespace string
 	Ctx       context.Context
+
+	warnings *apiWarnings
+}
+
+// apiWarnings prints and keeps the warnings the API server returns, which
+// include those of the operator's admission webhooks.
+type apiWarnings struct {
+	mu   sync.Mutex
+	seen []string
+}
+
+func (w *apiWarnings) HandleWarningHeader(code int, _ string, text string) {
+	if code != 299 || text == "" {
+		return
+	}
+	logf("API warning: %s", text)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.seen = append(w.seen, text)
+}
+
+// APIWarnings returns the warnings the API server has returned to Client so
+// far in this test process, oldest first.
+func (k *K8s) APIWarnings() []string {
+	k.warnings.mu.Lock()
+	defer k.warnings.mu.Unlock()
+	return slices.Clone(k.warnings.seen)
 }
 
 // Scheme returns the scheme used by the harness client: core Kubernetes, the
@@ -76,6 +107,11 @@ func NewK8s(ctx context.Context, namespace string) (*K8s, error) {
 		return nil, fmt.Errorf("building client config for context %q: %w", kubeContext, err)
 	}
 	cfg.QPS, cfg.Burst = 50, 100
+	warnings := &apiWarnings{}
+	cfg.WarningHandler = warnings
+	// Without a logger, the first thing controller-runtime logs is replaced by
+	// a stack trace.
+	ctrllog.SetLogger(zap.New(zap.UseDevMode(true), zap.WriteTo(os.Stderr)))
 
 	c, err := client.New(cfg, client.Options{Scheme: Scheme()})
 	if err != nil {
@@ -85,7 +121,7 @@ func NewK8s(ctx context.Context, namespace string) (*K8s, error) {
 	if err != nil {
 		return nil, fmt.Errorf("building clientset: %w", err)
 	}
-	return &K8s{Client: c, Clientset: cs, RestCfg: cfg, Namespace: namespace, Ctx: ctx}, nil
+	return &K8s{Client: c, Clientset: cs, RestCfg: cfg, Namespace: namespace, Ctx: ctx, warnings: warnings}, nil
 }
 
 func getenv(key, def string) string {

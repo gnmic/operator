@@ -108,6 +108,14 @@ const (
 	// *Refs entries name a resource that does not exist. The pipeline is left out of
 	// the apply plan entirely while this holds.
 	ReasonUnresolvedReferences = "UnresolvedReferences"
+
+	// ReasonInvalidConfiguration is set on Ready when a pipeline, or a resource it
+	// uses, holds something no configuration can be built from. Like a pipeline with
+	// unresolved references, it is left out of the apply plan.
+	ReasonInvalidConfiguration = "InvalidConfiguration"
+	// ReasonClusterMissingTunnel is set on Ready when a pipeline uses tunnel target
+	// policies on a Cluster that has no gRPC tunnel.
+	ReasonClusterMissingTunnel = "ClusterMissingTunnel"
 )
 
 // Reasons for ConfigApplied=False on a Cluster when a pass ended before anything was
@@ -117,6 +125,9 @@ const (
 	ReasonWaitingForCertificates = "WaitingForCertificates"
 	// ReasonWaitingForPods means the apply is held until every replica is ready.
 	ReasonWaitingForPods = "WaitingForPods"
+	// ReasonInvalidPipelines means no pipeline could be applied, and at least one of them
+	// for another reason than unresolved references.
+	ReasonInvalidPipelines = "InvalidPipelines"
 	// ReasonNoSubscriptions means the pipelines select targets but no subscriptions.
 	ReasonNoSubscriptions = "NoSubscriptions"
 	// ReasonReconcileFailed means an error stopped the pass before the apply.
@@ -233,13 +244,13 @@ func (r *ClusterReconciler) runPass(ctx context.Context, cluster *gnmicv1alpha1.
 		return ctrl.Result{RequeueAfter: transientReadRequeue}, nil
 	}
 	if resolved.suppressApply() {
-		logger.Info("all pipelines skipped for unresolved references, leaving the collectors' current config in place",
-			"pipelines", len(pipelines), "skipped", resolved.skipped)
+		logger.Info("all pipelines skipped, leaving the collectors' current config in place",
+			"pipelines", len(pipelines), "skipped", len(resolved.skipped))
 	}
 
 	// Prometheus output Services are reconciled even when the apply is withheld,
 	// so a deleted Output is garbage collected either way.
-	if err := r.reconcilePrometheusServices(ctx, cluster, resolved.data, resolved.plan.PrometheusPorts); err != nil {
+	if err := r.reconcilePrometheusServices(ctx, cluster, resolved.data, resolved.skipped, resolved.plan.PrometheusPorts); err != nil {
 		logger.Error(err, "failed to reconcile Prometheus output services")
 		return ctrl.Result{}, err
 	}

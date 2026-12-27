@@ -277,7 +277,7 @@ func certificatesCondition(cluster *gnmicv1alpha1.Cluster, outcome applyOutcome,
 }
 
 // configAppliedCondition distinguishes a plan that reached the pods, one that was
-// deliberately withheld over unresolved references, one that could not be sent yet,
+// deliberately withheld because every pipeline was skipped, one that could not be sent yet,
 // and one that failed.
 func configAppliedCondition(cluster *gnmicv1alpha1.Cluster, outcome applyOutcome, now metav1.Time) metav1.Condition {
 	cond := metav1.Condition{
@@ -297,6 +297,11 @@ func configAppliedCondition(cluster *gnmicv1alpha1.Cluster, outcome applyOutcome
 		cond.Reason = ReasonUnresolvedReferences
 		cond.Message = fmt.Sprintf(
 			"%d pipeline(s) have unresolved references; the collectors keep their current configuration", outcome.skippedPipelines)
+		if outcome.invalidPipelines > 0 {
+			cond.Reason = ReasonInvalidPipelines
+			cond.Message = fmt.Sprintf(
+				"None of the %d pipeline(s) can be applied, see their status; the collectors keep their current configuration", outcome.skippedPipelines)
+		}
 	case outcome.blocked != nil:
 		cond.Status = metav1.ConditionFalse
 		cond.Reason = outcome.blocked.reason

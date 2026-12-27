@@ -22,9 +22,9 @@ const Prefix = "gnmic-"
 // DefaultRestPort is the gNMIc REST API port when the Cluster does not set one.
 const DefaultRestPort = 7890
 
-// maxServiceNameLen is the DNS-1035 label limit Kubernetes applies to a
-// Service name.
-const maxServiceNameLen = 63
+// maxNameLen is the limit Kubernetes applies to a Service name (a DNS-1035 label)
+// and to a label value.
+const maxNameLen = 63
 
 // StatefulSetName names the Cluster's StatefulSet.
 func StatefulSetName(cluster string) string { return Prefix + cluster }
@@ -61,19 +61,34 @@ func TunnelCertName(cluster string) string { return Prefix + cluster + "-tunnel-
 //
 // Three user-chosen names joined with fixed separators exceed the 63-character
 // Service limit easily, and the Create then failed with nothing pointing at
-// the length. Over the limit the name is cut and suffixed with a hash of the
-// full name, so it stays unique and stable across reconciles. A name that fits
-// is returned as is, so nothing that exists today is renamed.
+// the length. They may also contain dots, which a Service name may not. Such a
+// name has its dots replaced, is cut to the limit and is suffixed with a hash of
+// the full name, so it stays unique and stable across reconciles. A name that is
+// valid is returned as is, so nothing that exists today is renamed.
 func PrometheusServiceName(cluster, pipeline, output string) string {
 	name := fmt.Sprintf("%s%s-prom-%s-%s", Prefix, cluster, pipeline, output)
-	if len(name) <= maxServiceNameLen {
+	if len(name) <= maxNameLen && !strings.Contains(name, ".") {
 		return name
 	}
-	sum := sha256.Sum256([]byte(name))
+	return cutAndHash(strings.ReplaceAll(name, ".", "-"), name)
+}
+
+// LabelValue is name as a label value. Resource names may be longer than the 63
+// characters a label value may have; those are cut and suffixed with a hash.
+func LabelValue(name string) string {
+	if len(name) <= maxNameLen {
+		return name
+	}
+	return cutAndHash(name, name)
+}
+
+// cutAndHash shortens s to leave room for a hash of original, which keeps two names
+// that only differ in what was cut or replaced apart.
+func cutAndHash(s, original string) string {
+	sum := sha256.Sum256([]byte(original))
 	suffix := hex.EncodeToString(sum[:])[:8]
-	// A label may not end in "-", and the cut can land on one.
-	head := strings.TrimRight(name[:maxServiceNameLen-len(suffix)-1], "-")
-	return head + "-" + suffix
+	s = s[:min(len(s), maxNameLen-len(suffix)-1)]
+	return strings.TrimRight(s, "-.") + "-" + suffix
 }
 
 // ClusterKey identifies a Cluster in the operator's in-memory caches.

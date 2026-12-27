@@ -18,15 +18,21 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -60,8 +66,6 @@ func (r *ClusterReconciler) FetchCredentials(namespace, secretRef string) (*gnmi
 // names the refs that did not resolve; the counts are still reported so the partial
 // resolution stays visible while diagnosing.
 func (r *ClusterReconciler) updatePipelineStatus(ctx context.Context, pipeline *gnmicv1alpha1.Pipeline, pipelineData *gnmic.PipelineData, unresolved []string) error {
-	logger := log.FromContext(ctx)
-
 	now := metav1.Now()
 
 	newStatus := gnmicv1alpha1.PipelineStatus{
@@ -138,42 +142,33 @@ func (r *ClusterReconciler) updatePipelineStatus(ctx context.Context, pipeline *
 	// order matters: pipelineStatusEqual compares conditions positionally
 	newStatus.Conditions = append(newStatus.Conditions, readyCondition, resolvedCondition)
 
-	// preserve LastTransitionTime for unchanged conditions
-	for i := range newStatus.Conditions {
-		for _, oldCond := range pipeline.Status.Conditions {
-			if oldCond.Type == newStatus.Conditions[i].Type &&
-				oldCond.Status == newStatus.Conditions[i].Status {
-				newStatus.Conditions[i].LastTransitionTime = oldCond.LastTransitionTime
-				break
-			}
-		}
-	}
+	return r.writePipelineStatus(ctx, pipeline, newStatus)
+}
 
-	// update status if changed, with retry on conflict
-	if !pipelineStatusEqual(pipeline.Status, newStatus) {
-		pipelineNN := types.NamespacedName{Name: pipeline.Name, Namespace: pipeline.Namespace}
-		for attempt := 0; attempt < 5; attempt++ {
-			// re-fetch to get the latest resourceVersion
-			if err := r.Get(ctx, pipelineNN, pipeline); err != nil {
-				return fmt.Errorf("failed to re-fetch pipeline: %w", err)
-			}
-			pipeline.Status = newStatus
-			if err := r.Status().Update(ctx, pipeline); err != nil {
-				if apierrors.IsConflict(err) {
-					continue
-				}
-				return fmt.Errorf("failed to update pipeline status: %w", err)
-			}
-			logger.Info("updated pipeline status", "pipeline", pipeline.Name, "targets", newStatus.TargetsCount)
-			return nil
-		}
-		// Falling out of the loop used to return nil, reporting success for a
-		// status that was never written. updatePipelineStatusWithError already
-		// got this right.
-		return fmt.Errorf("failed to update pipeline status after retries: conflict")
+// writePipelineStatus persists newStatus when it differs from what the pipeline has,
+// keeping LastTransitionTime for conditions whose status did not change.
+func (r *ClusterReconciler) writePipelineStatus(ctx context.Context, pipeline *gnmicv1alpha1.Pipeline, newStatus gnmicv1alpha1.PipelineStatus) error {
+	preserveTransitionTimes(pipeline.Status.Conditions, newStatus.Conditions)
+	if pipelineStatusEqual(pipeline.Status, newStatus) {
+		return nil
 	}
-
-	return nil
+	pipelineNN := types.NamespacedName{Name: pipeline.Name, Namespace: pipeline.Namespace}
+	for attempt := 0; attempt < 5; attempt++ {
+		// re-fetch to get the latest resourceVersion
+		if err := r.Get(ctx, pipelineNN, pipeline); err != nil {
+			return fmt.Errorf("failed to re-fetch pipeline: %w", err)
+		}
+		pipeline.Status = newStatus
+		if err := r.Status().Update(ctx, pipeline); err != nil {
+			if apierrors.IsConflict(err) {
+				continue
+			}
+			return fmt.Errorf("failed to update pipeline status: %w", err)
+		}
+		log.FromContext(ctx).Info("updated pipeline status", "pipeline", pipeline.Name, "targets", newStatus.TargetsCount)
+		return nil
+	}
+	return fmt.Errorf("failed to update pipeline status after retries: conflict")
 }
 
 // pipelineStatusEqual compares two PipelineStatus structs for equality
@@ -218,21 +213,7 @@ func (r *ClusterReconciler) updatePipelineStatusWithError(ctx context.Context, p
 		},
 	}
 
-	pipelineNN := types.NamespacedName{Name: pipeline.Name, Namespace: pipeline.Namespace}
-	for attempt := 0; attempt < 5; attempt++ {
-		if err := r.Get(ctx, pipelineNN, pipeline); err != nil {
-			return fmt.Errorf("failed to re-fetch pipeline: %w", err)
-		}
-		pipeline.Status = newStatus
-		if err := r.Status().Update(ctx, pipeline); err != nil {
-			if apierrors.IsConflict(err) {
-				continue
-			}
-			return fmt.Errorf("failed to update pipeline status: %w", err)
-		}
-		return nil
-	}
-	return fmt.Errorf("failed to update pipeline status after retries: conflict")
+	return r.writePipelineStatus(ctx, pipeline, newStatus)
 }
 
 // listPipelinesForCluster returns all enabled Pipelines that reference this Cluster
@@ -745,10 +726,14 @@ type resolvedPipelines struct {
 	// data holds the resolved PipelineData, keyed by namespace/name, for the
 	// pipelines that made it into the plan.
 	data map[string]*gnmic.PipelineData
-	// skipped counts pipelines left out of the plan because a ref did not resolve.
-	// It tells "the plan is empty because nothing is configured" apart from "the
-	// plan is empty because everything was skipped", which need opposite handling.
-	skipped int
+	// skipped holds the pipelines left out of the plan, keyed like data, with what
+	// did resolve; nil when nothing could be resolved at all. It tells "the plan is
+	// empty because nothing is configured" apart from "the plan is empty because
+	// everything was skipped", which need opposite handling.
+	skipped map[string]*gnmic.PipelineData
+	// invalid counts the skipped pipelines that have more wrong with them than
+	// references that do not resolve.
+	invalid int
 }
 
 // targetsWithoutSubscriptions reports the one plan shape that must not be applied.
@@ -767,26 +752,89 @@ func (p *resolvedPipelines) targetsWithoutSubscriptions() bool {
 	return len(p.plan.Targets) > 0 && len(p.plan.Subscriptions) == 0
 }
 
-// suppressApply reports whether every pipeline on the cluster was skipped for
-// unresolved references, so the plan is empty for a reason that has nothing to do
-// with what the user asked for. An empty plan is applied deliberately elsewhere,
-// it is how collectors stop streaming once the last Pipeline is deleted, so pushing
-// this one would drain the whole cluster over a name that usually resolves a moment
-// later.
+// suppressApply reports whether every pipeline on the cluster was skipped, so the
+// plan is empty for a reason that has nothing to do with what the user asked for. An
+// empty plan is applied deliberately elsewhere, it is how collectors stop streaming
+// once the last Pipeline is deleted, so pushing this one would drain the whole cluster
+// over a name that usually resolves a moment later, or over a typo.
 //
 // Only the apply is suppressed. Returning outright also stopped Prometheus Service
 // garbage collection and froze the Cluster's status counters, so deleting an Output
 // before the Pipeline naming it left an orphaned Service behind and a status that no
 // longer described anything.
 func (p *resolvedPipelines) suppressApply() bool {
-	return p.skipped > 0 && len(p.data) == 0
+	return len(p.skipped) > 0 && len(p.data) == 0
+}
+
+// pipelineRejection is why a pipeline cannot be applied, as reported on its Ready
+// condition.
+type pipelineRejection struct {
+	reason  string
+	message string
+}
+
+// invalidConfiguration turns a validation error into a rejection, and nil into nil.
+func invalidConfiguration(err error) *pipelineRejection {
+	if err == nil {
+		return nil
+	}
+	message := strings.ReplaceAll(err.Error(), "\n", "; ")
+	return &pipelineRejection{reason: ReasonInvalidConfiguration, message: truncateMessage(message)}
+}
+
+// validateSelectors reports label selectors the API server accepted, because the CRD
+// schema does not check them, but that cannot be evaluated.
+func validateSelectors(spec *gnmicv1alpha1.PipelineSpec) error {
+	var errs []error
+	for _, group := range []struct {
+		name      string
+		selectors []metav1.LabelSelector
+	}{
+		{"targetSelectors", spec.TargetSelectors},
+		{"tunnelTargetPolicySelectors", spec.TunnelTargetPolicySelectors},
+		{"subscriptionSelectors", spec.SubscriptionSelectors},
+		{"outputs.outputSelectors", spec.Outputs.OutputSelectors},
+		{"outputs.processorSelectors", spec.Outputs.ProcessorSelectors},
+		{"inputs.inputSelectors", spec.Inputs.InputSelectors},
+		{"inputs.processorSelectors", spec.Inputs.ProcessorSelectors},
+	} {
+		for i := range group.selectors {
+			if _, err := metav1.LabelSelectorAsSelector(&group.selectors[i]); err != nil {
+				errs = append(errs, fmt.Errorf("%s[%d]: %w", group.name, i, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// validatePipelineData reports what in the resolved resources would make the plan, or
+// the Service of a Prometheus output, impossible to build.
+func validatePipelineData(data *gnmic.PipelineData) error {
+	errs := []error{gnmic.ValidatePipeline(data)}
+	for _, outputNN := range slices.Sorted(maps.Keys(data.Outputs)) {
+		spec := data.Outputs[outputNN]
+		if spec.Type != gnmic.PrometheusOutputType || spec.Service == nil {
+			continue
+		}
+		path := field.NewPath("service")
+		invalid := metav1validation.ValidateLabels(spec.Service.Labels, path.Child("labels"))
+		invalid = append(invalid, apivalidation.ValidateAnnotations(spec.Service.Annotations, path.Child("annotations"))...)
+		// the validators walk the maps, so their order is random
+		slices.SortFunc(invalid, func(a, b *field.Error) int { return strings.Compare(a.Error(), b.Error()) })
+		for _, err := range invalid {
+			errs = append(errs, fmt.Errorf("output %q: %w", outputNN, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // resolvePipelines resolves every enabled pipeline bound to the cluster and builds
-// the apply plan from the ones whose references all exist. Pipeline status is
-// written as a side effect: a resolved pipeline is marked ready, one with dangling
-// refs is reported on the Pipeline itself and left out of the plan so the rest keep
-// reconciling.
+// the apply plan from the ones that can be applied. Pipeline status is written as a
+// side effect: a resolved pipeline is marked ready, one with dangling refs or invalid
+// configuration is reported on the Pipeline itself and left out of the plan so the
+// rest keep reconciling. Only a failure that says nothing about the pipeline, such as
+// an unreachable API server, is returned: leaving a pipeline out for that would stop
+// its targets.
 func (r *ClusterReconciler) resolvePipelines(ctx context.Context, cluster *gnmicv1alpha1.Cluster, pipelines []gnmicv1alpha1.Pipeline) (*resolvedPipelines, error) {
 	logger := log.FromContext(ctx)
 
@@ -797,7 +845,10 @@ func (r *ClusterReconciler) resolvePipelines(ctx context.Context, cluster *gnmic
 	if cluster.Spec.TargetDistribution != nil && cluster.Spec.TargetDistribution.PodCapacity > 0 {
 		planBuilder.WithTargetDistributionCapacity(cluster.Spec.TargetDistribution.PodCapacity)
 	}
-	resolved := &resolvedPipelines{data: make(map[string]*gnmic.PipelineData)}
+	resolved := &resolvedPipelines{
+		data:    make(map[string]*gnmic.PipelineData),
+		skipped: make(map[string]*gnmic.PipelineData),
+	}
 
 	for i := range pipelines {
 		pipeline := &pipelines[i]
@@ -807,12 +858,22 @@ func (r *ClusterReconciler) resolvePipelines(ctx context.Context, cluster *gnmic
 		logger.Info("cluster pipeline", "pipeline", pipeline.Name, "enabled", pipeline.Spec.Enabled)
 		pipelineNN := pipeline.Namespace + gnmic.Delimiter + pipeline.Name
 
-		pipelineData, unresolvedRefs, err := r.resolvePipeline(ctx, cluster, pipeline)
+		pipelineData, unresolvedRefs, rejected, err := r.resolvePipeline(ctx, cluster, pipeline)
 		if err != nil {
 			return nil, err
 		}
-		if pipelineData == nil {
-			continue // rejected and reported by resolvePipeline
+		if rejected == nil && len(unresolvedRefs) == 0 {
+			rejected = invalidConfiguration(validatePipelineData(pipelineData))
+		}
+		if rejected != nil {
+			resolved.skipped[pipelineNN] = pipelineData
+			resolved.invalid++
+			logger.Info("skipping invalid pipeline",
+				"pipeline", pipeline.Name, "reason", rejected.reason, "message", rejected.message)
+			if err := r.updatePipelineStatusWithError(ctx, pipeline, rejected.reason, rejected.message); err != nil {
+				logger.Error(err, "failed to update pipeline status", "pipeline", pipeline.Name)
+			}
+			continue
 		}
 
 		// A ref that does not resolve means the configuration that would reach the
@@ -821,8 +882,10 @@ func (r *ClusterReconciler) resolvePipelines(ctx context.Context, cluster *gnmic
 		// pipeline out of the plan rather than apply a partial version of it, and say
 		// which refs on the Pipeline itself. Other pipelines are unaffected.
 		if len(unresolvedRefs) > 0 {
-			sort.Strings(unresolvedRefs)
-			resolved.skipped++
+			// one Secret or TargetProfile can be missing for several reasons at once
+			slices.Sort(unresolvedRefs)
+			unresolvedRefs = slices.Compact(unresolvedRefs)
+			resolved.skipped[pipelineNN] = pipelineData
 			logger.Info("skipping pipeline with unresolved references",
 				"pipeline", pipeline.Name, "unresolved", unresolvedRefs)
 			if err := r.updatePipelineStatus(ctx, pipeline, pipelineData, unresolvedRefs); err != nil {
@@ -851,9 +914,13 @@ func (r *ClusterReconciler) resolvePipelines(ctx context.Context, cluster *gnmic
 // resolvePipeline gathers everything one pipeline references into a PipelineData.
 // Refs naming a resource that does not exist are collected and returned rather than
 // acted on one at a time, so the status lists all of them instead of whichever
-// happened to be checked first. A nil PipelineData means the pipeline was rejected
-// outright and its status already written; the caller moves on.
-func (r *ClusterReconciler) resolvePipeline(ctx context.Context, cluster *gnmicv1alpha1.Cluster, pipeline *gnmicv1alpha1.Pipeline) (*gnmic.PipelineData, []string, error) {
+// happened to be checked first. A pipeline that cannot work whatever its references
+// resolve to comes back with a rejection; its PipelineData is then nil if nothing
+// could be resolved.
+func (r *ClusterReconciler) resolvePipeline(ctx context.Context, cluster *gnmicv1alpha1.Cluster, pipeline *gnmicv1alpha1.Pipeline) (*gnmic.PipelineData, []string, *pipelineRejection, error) {
+	if err := validateSelectors(&pipeline.Spec); err != nil {
+		return nil, nil, invalidConfiguration(err), nil
+	}
 	logger := log.FromContext(ctx)
 	pipelineNN := pipeline.Namespace + gnmic.Delimiter + pipeline.Name
 	pipelineData := gnmic.NewPipelineData()
@@ -862,7 +929,7 @@ func (r *ClusterReconciler) resolvePipeline(ctx context.Context, cluster *gnmicv
 	// targets, and the profiles they name
 	targets, unresolved, err := r.resolveTargets(ctx, pipeline)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	unresolvedRefs = append(unresolvedRefs, unresolved...)
 	targetProfileNames := make(map[string]struct{})
@@ -875,7 +942,7 @@ func (r *ClusterReconciler) resolvePipeline(ctx context.Context, cluster *gnmicv
 	// dangling ref it is: this pipeline is skipped, the rest keep reconciling.
 	unresolved, err = r.resolveTargetProfiles(ctx, pipeline.Namespace, targetProfileNames, pipelineData)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	unresolvedRefs = append(unresolvedRefs, unresolved...)
 	logger.Info("cluster pipeline resolved targets", "count", len(targets), "targetProfiles", len(targetProfileNames))
@@ -883,7 +950,7 @@ func (r *ClusterReconciler) resolvePipeline(ctx context.Context, cluster *gnmicv
 	// subscriptions
 	subscriptions, unresolved, err := r.resolveSubscriptions(ctx, pipeline)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	unresolvedRefs = append(unresolvedRefs, unresolved...)
 	for _, subscription := range subscriptions {
@@ -898,7 +965,7 @@ func (r *ClusterReconciler) resolvePipeline(ctx context.Context, cluster *gnmicv
 	// outputs, with Service addresses resolved for the types that support it (nats, kafka, jetstream)
 	outputs, unresolved, err := r.resolveOutputs(ctx, pipeline)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	unresolvedRefs = append(unresolvedRefs, unresolved...)
 	for _, output := range outputs {
@@ -919,7 +986,7 @@ func (r *ClusterReconciler) resolvePipeline(ctx context.Context, cluster *gnmicv
 	// inputs
 	inputs, unresolved, err := r.resolveInputs(ctx, pipeline)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	unresolvedRefs = append(unresolvedRefs, unresolved...)
 	for _, input := range inputs {
@@ -930,7 +997,7 @@ func (r *ClusterReconciler) resolvePipeline(ctx context.Context, cluster *gnmicv
 	// output processors (order: refs first, then sorted selectors)
 	outputProcessors, unresolved, err := r.resolveOutputProcessors(ctx, pipeline)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	unresolvedRefs = append(unresolvedRefs, unresolved...)
 	for _, processor := range outputProcessors {
@@ -943,7 +1010,7 @@ func (r *ClusterReconciler) resolvePipeline(ctx context.Context, cluster *gnmicv
 	// input processors (order: refs first, then sorted selectors)
 	inputProcessors, unresolved, err := r.resolveInputProcessors(ctx, pipeline)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	unresolvedRefs = append(unresolvedRefs, unresolved...)
 	for _, processor := range inputProcessors {
@@ -956,19 +1023,14 @@ func (r *ClusterReconciler) resolvePipeline(ctx context.Context, cluster *gnmicv
 	// tunnel target policies, and the profiles they share with targets
 	tunnelTargetPolicies, unresolved, err := r.resolveTunnelTargetPolicies(ctx, pipeline)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	unresolvedRefs = append(unresolvedRefs, unresolved...)
 	if len(tunnelTargetPolicies) > 0 && cluster.Spec.GRPCTunnel == nil {
-		logger.Error(nil, "pipeline has tunnel target policies but cluster has no gRPC tunnel configured",
-			"pipeline", pipeline.Name, "cluster", cluster.Name)
-		if err := r.updatePipelineStatusWithError(ctx, pipeline,
-			"ClusterMissingTunnel",
-			fmt.Sprintf("Cluster %s does not have gRPC tunnel configured, but pipeline references tunnel target policies", cluster.Name),
-		); err != nil {
-			logger.Error(err, "failed to update pipeline status with error")
-		}
-		return nil, nil, nil
+		return pipelineData, nil, &pipelineRejection{
+			reason:  ReasonClusterMissingTunnel,
+			message: fmt.Sprintf("Cluster %s does not have gRPC tunnel configured, but pipeline references tunnel target policies", cluster.Name),
+		}, nil
 	}
 	tunnelProfileNames := make(map[string]struct{})
 	for _, policy := range tunnelTargetPolicies {
@@ -979,17 +1041,17 @@ func (r *ClusterReconciler) resolvePipeline(ctx context.Context, cluster *gnmicv
 	}
 	unresolved, err = r.resolveTargetProfiles(ctx, pipeline.Namespace, tunnelProfileNames, pipelineData)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	unresolvedRefs = append(unresolvedRefs, unresolved...)
 	logger.Info("cluster pipeline tunnel target policies", "policies", len(tunnelTargetPolicies))
 
-	return pipelineData, unresolvedRefs, nil
+	return pipelineData, unresolvedRefs, nil, nil
 }
 
 // resolveTargetProfiles fetches the named TargetProfiles from namespace into
-// data.TargetProfiles, skipping any already present, and returns the names that do
-// not exist as unresolved refs.
+// data.TargetProfiles, skipping any already present, and returns the ones that do not
+// exist as unresolved refs, along with the credentials Secrets they name that do not.
 func (r *ClusterReconciler) resolveTargetProfiles(ctx context.Context, namespace string, names map[string]struct{}, data *gnmic.PipelineData) ([]string, error) {
 	var unresolved []string
 	for name := range names {
@@ -1005,6 +1067,17 @@ func (r *ClusterReconciler) resolveTargetProfiles(ctx context.Context, namespace
 			continue
 		}
 		data.TargetProfiles[profile.Namespace+gnmic.Delimiter+profile.Name] = profile.Spec
+
+		if profile.Spec.CredentialsRef == "" {
+			continue
+		}
+		var secret corev1.Secret
+		if err := r.Get(ctx, types.NamespacedName{Name: profile.Spec.CredentialsRef, Namespace: namespace}, &secret); err != nil {
+			if !apierrors.IsNotFound(err) {
+				return nil, err
+			}
+			unresolved = append(unresolved, unresolvedRef("secret", profile.Spec.CredentialsRef))
+		}
 	}
 	return unresolved, nil
 }
