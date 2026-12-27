@@ -39,8 +39,12 @@ import (
 	"github.com/gnmic/operator/internal/utils"
 )
 
-// reconcilePrometheusServices creates/updates/deletes services for Prometheus outputs
-func (r *ClusterReconciler) reconcilePrometheusServices(ctx context.Context, cluster *gnmicv1alpha1.Cluster, plan map[string]*gnmic.PipelineData, prometheusPorts map[string]int32) error {
+// reconcilePrometheusServices creates/updates/deletes services for Prometheus outputs.
+//
+// The Services of a skipped pipeline are left as they are for as long as their Output
+// exists: they can carry an address others depend on, and the pipeline may be back a
+// moment later. skipped is resolvedPipelines.skipped.
+func (r *ClusterReconciler) reconcilePrometheusServices(ctx context.Context, cluster *gnmicv1alpha1.Cluster, plan, skipped map[string]*gnmic.PipelineData, prometheusPorts map[string]int32) error {
 	logger := log.FromContext(ctx)
 
 	// collect all Prometheus outputs across all pipelines
@@ -116,8 +120,26 @@ func (r *ClusterReconciler) reconcilePrometheusServices(ctx context.Context, clu
 		}
 	}
 
+	skippedPipelines := make(map[string]struct{}) // pipelines whose outputs are not known
+	for pipelineNN, data := range skipped {
+		_, pipelineName := utils.SplitNN(pipelineNN)
+		if data == nil {
+			skippedPipelines[naming.LabelValue(pipelineName)] = struct{}{}
+			continue
+		}
+		for outputNN, spec := range data.Outputs {
+			if spec.Type == gnmic.PrometheusOutputType {
+				outputName := strings.TrimPrefix(outputNN, pipelineNN+gnmic.Delimiter)
+				desiredServiceNames[naming.PrometheusServiceName(cluster.Name, pipelineName, outputName)] = struct{}{}
+			}
+		}
+	}
+
 	// delete services that are no longer needed
 	for _, svc := range existingServices {
+		if _, ok := skippedPipelines[svc.Labels[naming.LabelPipelineName]]; ok {
+			continue
+		}
 		if _, ok := desiredServiceNames[svc.Name]; !ok {
 			logger.Info("deleting unused Prometheus service", "service", svc.Name)
 			if err := r.deleteOwned(ctx, &svc, clusterOwnerOf(cluster)); err != nil {
@@ -226,8 +248,8 @@ func (r *ClusterReconciler) buildPrometheusService(cluster *gnmicv1alpha1.Cluste
 	labels["app.kubernetes.io/managed-by"] = naming.LabelValueManagedBy
 	labels[naming.LabelClusterName] = cluster.Name
 	labels[naming.LabelServiceType] = naming.LabelValueServiceTypePrometheusOutput
-	labels[naming.LabelOutputName] = outputName
-	labels[naming.LabelPipelineName] = pipelineName
+	labels[naming.LabelOutputName] = naming.LabelValue(outputName)
+	labels[naming.LabelPipelineName] = naming.LabelValue(pipelineName)
 	annotations["prometheus.io/scrape"] = "true"
 	annotations["prometheus.io/port"] = strconv.Itoa(int(port))
 	annotations["prometheus.io/path"] = urlPath

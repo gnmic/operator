@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -62,6 +63,17 @@ func (f *fakeCollectors) postCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.posts
+}
+
+// unreadableSecrets is a client for which every Secret read fails, as it does while the
+// API server cannot be reached.
+type unreadableSecrets struct{ client.Client }
+
+func (c unreadableSecrets) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*corev1.Secret); ok {
+		return errors.New("api server unavailable")
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
 }
 
 // The Cluster status has to describe the pass that just ran, wherever it stopped.
@@ -273,18 +285,62 @@ var _ = Describe("Cluster status against the API server", func() {
 		startCluster(1, 0)
 		setReadyPods(1)
 		addPipeline(1, name+"-credentials")
+		create(&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: name + "-credentials"},
+			StringData: map[string]string{"username": "admin", "password": "admin"},
+		})
+		r.Client = unreadableSecrets{k8sClient}
 
 		_, err := r.Reconcile(ctx, request())
 		Expect(err).To(HaveOccurred(), "the pass must still fail so that it is retried with backoff")
-		expectCondition(ConditionTypeReady, metav1.ConditionFalse, "ClusterNotReady", name+"-credentials")
-		expectCondition(ConditionTypeConfigApplied, metav1.ConditionFalse, ReasonReconcileFailed, name+"-credentials")
+		expectCondition(ConditionTypeReady, metav1.ConditionFalse, "ClusterNotReady", "unavailable")
+		expectCondition(ConditionTypeConfigApplied, metav1.ConditionFalse, ReasonReconcileFailed, "unavailable")
 		Expect(cluster().Status.ReadyReplicas).To(Equal(int32(1)), "the pods themselves are fine")
+
+		r.Client = k8sClient
+		reconcile()
+		expectCondition(ConditionTypeReady, metav1.ConditionTrue, "ClusterReady", "")
+	})
+
+	It("keeps the collectors' configuration while the only pipeline misses its credentials", func() {
+		startCluster(1, 0)
+		setReadyPods(1)
+		addPipeline(1, name+"-credentials")
+		reconcile()
+		expectCondition(ConditionTypeConfigApplied, metav1.ConditionFalse, ReasonUnresolvedReferences, "")
+		Expect(collectors.postCount()).To(BeZero())
 
 		create(&corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: name + "-credentials"},
 			StringData: map[string]string{"username": "admin", "password": "admin"},
 		})
 		reconcile()
+		expectCondition(ConditionTypeReady, metav1.ConditionTrue, "ClusterReady", "")
+	})
+
+	// The fake client does not validate names and labels; the API server does.
+	It("creates Prometheus Services for any output name", func() {
+		startCluster(1, 0)
+		setReadyPods(1)
+		addPipeline(1, "")
+		outputs := []string{"metrics." + name, strings.Repeat("a", 80) + "." + name}
+		for _, output := range outputs {
+			create(&gnmicv1alpha1.Output{
+				ObjectMeta: metav1.ObjectMeta{Name: output},
+				Spec:       gnmicv1alpha1.OutputSpec{Type: "prometheus", Config: apiextv1.JSON{Raw: []byte(`{}`)}},
+			})
+		}
+		var pipeline gnmicv1alpha1.Pipeline
+		Expect(k8sClient.Get(ctx, request().NamespacedName, &pipeline)).To(Succeed())
+		pipeline.Spec.Outputs.OutputRefs = outputs
+		Expect(k8sClient.Update(ctx, &pipeline)).To(Succeed())
+
+		reconcile()
+		var services corev1.ServiceList
+		Expect(k8sClient.List(ctx, &services, client.InNamespace("default"), client.MatchingLabels{
+			naming.LabelClusterName: name, naming.LabelServiceType: naming.LabelValueServiceTypePrometheusOutput,
+		})).To(Succeed())
+		Expect(services.Items).To(HaveLen(2))
 		expectCondition(ConditionTypeReady, metav1.ConditionTrue, "ClusterReady", "")
 	})
 

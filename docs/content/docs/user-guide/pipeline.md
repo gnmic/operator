@@ -349,6 +349,20 @@ status:
 | `Ready` | True when pipeline has required resources |
 | `ResourcesResolved` | True when all referenced resources were found |
 
+`Ready` is False with one of these reasons:
+
+| Reason | Meaning |
+|--------|---------|
+| `PipelineIncomplete` | The pipeline has no data source, subscriptions or outputs; the message says which |
+| `UnresolvedReferences` | A resource named in a `*Refs` field, a TargetProfile, or the credentials Secret it names does not exist |
+| `InvalidConfiguration` | A selector, or the config of an output, input or processor, cannot be used |
+| `ClusterMissingTunnel` | The pipeline uses tunnel target policies but the Cluster has no gRPC tunnel |
+
+With any of the last three, the pipeline is left out of the configuration until it is
+fixed, and **its targets are no longer collected**. Other pipelines on the cluster are
+not affected. If no pipeline is left, the collectors keep the configuration they have.
+The Services of its Prometheus outputs are kept.
+
 ### Pipeline Readiness
 
 A pipeline is considered ready when it has:

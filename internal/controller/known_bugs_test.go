@@ -1,0 +1,254 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
+	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
+	"github.com/gnmic/operator/internal/testutil"
+)
+
+// The end of the missed Link header: devices the source still lists lose their Targets,
+// and the TargetSource reports success.
+func TestKnownBug_MissedPageDeletesLiveTargets(t *testing.T) {
+	links := []string{`</?page=2>; rel="next"`}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			fmt.Fprint(w, `[{"name": "c", "address": "10.0.0.3"}]`)
+			return
+		}
+		for _, link := range links {
+			w.Header().Add("Link", link)
+		}
+		fmt.Fprint(w, `[{"name": "a", "address": "10.0.0.1"}, {"name": "b", "address": "10.0.0.2"}]`)
+	}))
+	defer server.Close()
+
+	r, c := newTSReconciler(t, httpSource(server.URL))
+	reconcileTS(t, r)
+	if n := len(listTargets(t, c)); n != 3 {
+		t.Fatalf("%d Targets, want 3", n)
+	}
+
+	links = []string{`</?page=1>; rel="first"`, `</?page=2>; rel="next"`}
+	reconcileTS(t, r)
+	expectCondition(t, getTS(t, c), TargetSourceConditionReady, metav1.ConditionTrue, ReasonSucceeded)
+	testutil.KnownBug(t, len(listTargets(t, c)), 2, 3)
+}
+
+// A device the source lists, but with a value that cannot be used, is treated like one
+// that is gone: a typo in an inventory deletes the working Target.
+func TestKnownBug_UnusableDeviceLosesItsTarget(t *testing.T) {
+	r, c := newTSReconciler(t, staticSource(dev("a", "10.0.0.1"), dev("b", "10.0.0.2"), dev("c", "10.0.0.3")))
+	reconcileTS(t, r)
+	if n := len(listTargets(t, c)); n != 3 {
+		t.Fatalf("%d Targets, want 3", n)
+	}
+	updateTS(t, c, func(ts *gnmicv1alpha1.TargetSource) { ts.Spec.Source.Static.Devices[1].Address = "10.0.0.2:x" })
+	reconcileTS(t, r)
+	ts := getTS(t, c)
+	if ts.Status.Invalid != 1 {
+		t.Errorf("invalid = %d, want 1", ts.Status.Invalid)
+	}
+	testutil.KnownBug(t, len(listTargets(t, c)), 2, 3)
+}
+
+// After a scale-down the leftovers of the removed pods are cleared from the Targets. If
+// the new pod reports a target in between, the retry deletes the new pod's entry, and the
+// target counts as unassigned.
+func TestKnownBug_ScaleDownCleanupDeletesTheNewOwner(t *testing.T) {
+	ctx := context.Background()
+	key := types.NamespacedName{Namespace: "default", Name: "leaf1"}
+	conflicted := false
+	c := fake.NewClientBuilder().WithScheme(secretWatchScheme(t)).
+		WithObjects(targetOwnedBy("gnmic-c1-2")).WithStatusSubresource(&gnmicv1alpha1.Target{}).
+		WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string,
+			obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			if conflicted {
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			}
+			conflicted = true
+			var live gnmicv1alpha1.Target
+			if err := c.Get(ctx, key, &live); err != nil {
+				return err
+			}
+			live.Status.ClusterStates["c1"] = gnmicv1alpha1.ClusterTargetState{Pod: "gnmic-c1-0", State: "running"}
+			if err := c.Status().Update(ctx, &live); err != nil {
+				return err
+			}
+			return apierrors.NewConflict(schema.GroupResource{Resource: "targets"}, key.Name, errors.New("modified"))
+		}}).Build()
+	r := &TargetStateReconciler{Client: c}
+	r.removeStalePodsFromTargets(ctx, "default", "c1", "gnmic-c1", 1)
+	if !conflicted {
+		t.Fatal("no write was attempted")
+	}
+
+	var live gnmicv1alpha1.Target
+	if err := c.Get(ctx, key, &live); err != nil {
+		t.Fatal(err)
+	}
+	testutil.KnownBug(t, live.Status.ClusterStates["c1"].Pod, "", "gnmic-c1-0")
+}
+
+// When a deleted cluster cannot be cleared from the Targets, nobody tries again.
+func TestKnownBug_FailedCleanupOfADeletedClusterIsNotRetried(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(secretWatchScheme(t)).
+		WithInterceptorFuncs(interceptor.Funcs{List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return errors.New("api server unavailable")
+		}}).Build()
+	res, err := (&TargetStateReconciler{Client: c}).Reconcile(context.Background(), c1Request)
+	testutil.KnownBug(t, err != nil || res.RequeueAfter > 0, false, true)
+}
+
+// A changed Certificate keeps its old Ready condition until cert-manager gets to it. The
+// condition says which generation it is about, and that is not looked at.
+func TestKnownBug_ReadyOfTheOldCertificateIsAccepted(t *testing.T) {
+	ctx := context.Background()
+	cluster := readyCluster()
+	cluster.UID = "cluster-uid"
+	cluster.Spec.API = &gnmicv1alpha1.APIConfig{RestPort: 7890, TLS: &gnmicv1alpha1.ClusterTLSConfig{IssuerRef: "old"}}
+	r := passReconciler(t, interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+		obj.SetGeneration(obj.GetGeneration() + 1) // the fake client does not count generations
+		return c.Update(ctx, obj, opts...)
+	}}, cluster)
+	if ready, err := r.reconcileCertificates(ctx, cluster); err != nil || ready {
+		t.Fatalf("new certificate: ready %v, err %v", ready, err)
+	}
+	var cert certmanagerv1.Certificate
+	if err := r.Get(ctx, types.NamespacedName{Namespace: "default", Name: apiCertificateName(cluster)}, &cert); err != nil {
+		t.Fatal(err)
+	}
+	cert.Status.Conditions = []certmanagerv1.CertificateCondition{{
+		Type: certmanagerv1.CertificateConditionReady, Status: cmmeta.ConditionTrue, ObservedGeneration: 1,
+	}}
+	if err := r.Update(ctx, &cert); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := r.reconcileCertificates(ctx, cluster); err != nil || !ready {
+		t.Fatalf("issued certificate: ready %v, err %v", ready, err)
+	}
+
+	cluster.Spec.API.TLS.IssuerRef = "new"
+	ready, err := r.reconcileCertificates(ctx, cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.KnownBug(t, ready, true, false)
+}
+
+// With the CSI driver the issuer is only named in the volume's attributes, which are not
+// compared: the pods keep requesting certificates from the previous issuer.
+func TestKnownBug_CSIIssuerChangeDoesNotReachThePods(t *testing.T) {
+	ctx := context.Background()
+	cluster := readyCluster()
+	cluster.UID = "cluster-uid"
+	cluster.Spec.ClientTLS = &gnmicv1alpha1.ClusterTLSConfig{IssuerRef: "old", UseCSIDriver: true}
+	r := passReconciler(t, interceptor.Funcs{}, cluster)
+	issuer := func() string {
+		t.Helper()
+		if _, err := r.reconcileStatefulSet(ctx, cluster); err != nil {
+			t.Fatal(err)
+		}
+		var sts appsv1.StatefulSet
+		if err := r.Get(ctx, types.NamespacedName{Namespace: "default", Name: "gnmic-c1"}, &sts); err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range sts.Spec.Template.Spec.Volumes {
+			if v.CSI != nil {
+				return v.CSI.VolumeAttributes[csiIssuerNameAttr]
+			}
+		}
+		t.Fatal("no CSI volume")
+		return ""
+	}
+	if got := issuer(); got != "old" {
+		t.Fatalf("issuer = %q", got)
+	}
+	cluster.Spec.ClientTLS.IssuerRef = "new"
+	testutil.KnownBug(t, issuer(), "old", "new")
+}
+
+// What TargetState does to the Targets when a cluster shrinks, stops or goes away.
+func TestTargetStateCleanup(t *testing.T) {
+	ctx := context.Background()
+	target := func(name string, states map[string]string) client.Object {
+		tg := &gnmicv1alpha1.Target{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
+		tg.Status.ClusterStates = map[string]gnmicv1alpha1.ClusterTargetState{}
+		for cluster, pod := range states {
+			tg.Status.ClusterStates[cluster] = gnmicv1alpha1.ClusterTargetState{Pod: pod, State: "running", ConnectionState: "READY"}
+		}
+		return tg
+	}
+	// The issuer does not exist, so the streams of a running cluster never dial.
+	running := readyCluster()
+	running.Spec.API = &gnmicv1alpha1.APIConfig{RestPort: 7890, TLS: &gnmicv1alpha1.ClusterTLSConfig{IssuerRef: "gone"}}
+	stopped := readyCluster()
+	stopped.Spec.Replicas = ptr.To(int32(0))
+
+	for name, tt := range map[string]struct {
+		cluster *gnmicv1alpha1.Cluster // nil: deleted
+		want    []string               // Targets that still have an entry for c1
+	}{
+		"deleted":        {nil, nil},
+		"scaled to zero": {stopped, nil},
+		"scaled to one":  {running, []string{"kept", "shared"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			objs := []client.Object{
+				statefulSet(1),
+				target("kept", map[string]string{"c1": "gnmic-c1-0"}),
+				target("moved", map[string]string{"c1": "gnmic-c1-1"}),
+				target("shared", map[string]string{"c1": "gnmic-c1-0", "c2": "gnmic-c2-3"}),
+				target("other", map[string]string{"c2": "gnmic-c2-3"}),
+			}
+			if tt.cluster != nil {
+				objs = append(objs, tt.cluster)
+			}
+			r, c := targetStateReconcilerWith(t, objs...)
+			defer func() {
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				r.stopStreamsForCluster("default", "c1")
+			}()
+			if _, err := r.Reconcile(ctx, c1Request); err != nil {
+				t.Fatal(err)
+			}
+
+			var got []string
+			for name, tg := range listTargets(t, c) {
+				if _, ok := tg.Status.ClusterStates["c1"]; ok {
+					got = append(got, name)
+				}
+				if _, ok := tg.Status.ClusterStates["c2"]; ok != (name == "shared" || name == "other") {
+					t.Errorf("%s: the entry of the other cluster was changed: %v", name, tg.Status.ClusterStates)
+				}
+				// Targets the pass wrote to have a matching summary
+				if name == "moved" && (tg.Status.Clusters != 0 || tg.Status.State != "") {
+					t.Errorf("moved: %+v", tg.Status)
+				}
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("entries for c1 on %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

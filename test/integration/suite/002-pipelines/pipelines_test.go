@@ -537,3 +537,230 @@ func TestPipe012_BrokenPipelineLeavesHealthyOneAlone(t *testing.T) {
 	})
 	s.GnmiGen.AssertCollectedOnce(t, 1, leaf1, leaf2)
 }
+
+// TestPipe013_MissingCredentialsStopOnlyTheirPipeline: a Secret that does not exist
+// used to stop the configuration of the whole cluster. It costs its own pipeline, and
+// creating the Secret is enough to bring that one back.
+func TestPipe013_MissingCredentialsStopOnlyTheirPipeline(t *testing.T) {
+	waitClusterReady(t)
+	waitIdle(t)
+
+	s.K8s.ApplyYAML(t, `
+apiVersion: operator.gnmic.dev/v1alpha1
+kind: TargetProfile
+metadata:
+  name: late-credentials
+spec:
+  credentialsRef: late-credentials
+  encoding: JSON_IETF
+  timeout: 10s
+  tls: {}
+  retryTimer: 2s
+`, nil)
+	s.K8s.Patch(t, s.K8s.Target(t, spine1), `{"spec":{"profile":"late-credentials"}}`)
+	t.Cleanup(func() { s.K8s.Patch(t, s.K8s.Target(t, spine1), `{"spec":{"profile":"default"}}`) })
+
+	// The broken one is there first, so the healthy one is never applied without it.
+	applyPipeline(t, "broken", map[string]any{"TargetRefs": []string{spine1}, "SubGroup": "system_state"})
+	assertUnresolved(t, "broken", "secret/late-credentials")
+	applyPipeline(t, "healthy", map[string]any{"TargetRole": "leaf", "SubGroup": "interface_metrics"})
+
+	s.GnmiGen.AssertCollectedOnce(t, 1, leaf1, leaf2)
+	s.GnmiGen.WaitStreams(t, spine1, 0)
+	harness.WaitClusterReady(t, s.K8s, cluster)
+	established := s.GnmiGen.EstablishedAt(leaf1)
+
+	s.K8s.ApplyYAML(t, `
+apiVersion: v1
+kind: Secret
+metadata:
+  name: late-credentials
+stringData:
+  username: gnmic
+  password: gnmic
+`, nil)
+	harness.WaitPipelineCondition(t, s.K8s, "broken", harness.CondReady, metav1.ConditionTrue)
+	s.GnmiGen.WaitStreams(t, spine1, 1)
+	assertEstablishedStable(t, map[string]time.Time{leaf1: established}, leaf1)
+
+	waitIdle(t) // before the cleanup takes the Secret away again
+}
+
+// TestPipe014_InvalidOutputStopsOnlyItsPipeline does the same for an Output whose
+// config cannot be used, and checks that the healthy pipeline can still be changed.
+func TestPipe014_InvalidOutputStopsOnlyItsPipeline(t *testing.T) {
+	waitClusterReady(t)
+	waitIdle(t)
+
+	s.K8s.ApplyYAML(t, `
+apiVersion: operator.gnmic.dev/v1alpha1
+kind: Output
+metadata:
+  name: numeric-listen
+spec:
+  type: prometheus
+  config:
+    listen: 9804
+`, nil)
+	applyPipeline(t, "broken", map[string]any{"TargetRefs": []string{spine1}, "SubGroup": "system_state"})
+	s.GnmiGen.WaitStreams(t, spine1, 1)
+	s.K8s.Patch(t, s.K8s.Pipeline(t, "broken"), `{"spec":{"outputs":{"outputRefs":["numeric-listen"]}}}`)
+	harness.WaitPipelineCondition(t, s.K8s, "broken", harness.CondReady, metav1.ConditionFalse)
+	ready := meta.FindStatusCondition(s.K8s.Pipeline(t, "broken").Status.Conditions, harness.CondReady)
+	if ready.Reason != "InvalidConfiguration" || !strings.Contains(ready.Message, "numeric-listen") {
+		t.Errorf("Ready = %+v, want InvalidConfiguration naming the output", ready)
+	}
+
+	// It is the only pipeline: what it was collecting goes on.
+	harness.Consistently(t, 10*time.Second, time.Second, "collection survives the invalid output", func() (bool, string) {
+		n := s.GnmiGen.StreamCount(spine1)
+		return n == 1, fmt.Sprintf("spine1 has %d streams", n)
+	})
+
+	applyPipeline(t, "healthy", map[string]any{"TargetRefs": []string{leaf1}, "SubGroup": "interface_metrics"})
+	s.GnmiGen.WaitStreams(t, leaf1, 1)
+	s.K8s.Patch(t, s.K8s.Pipeline(t, "healthy"), `{"spec":{"targetRefs":["`+leaf1+`","`+leaf2+`"]}}`)
+	s.GnmiGen.AssertCollectedOnce(t, 1, leaf1, leaf2)
+	harness.WaitClusterReady(t, s.K8s, cluster)
+
+	waitIdle(t)
+}
+
+// TestPipe015_DottedOutputNameIsScrapable: a dot is fine in an Output's name but not
+// in a Service's, and used to stop the whole cluster.
+func TestPipe015_DottedOutputNameIsScrapable(t *testing.T) {
+	waitClusterReady(t)
+	waitIdle(t)
+
+	s.K8s.ApplyYAML(t, `
+apiVersion: operator.gnmic.dev/v1alpha1
+kind: Output
+metadata:
+  name: metrics.v1
+spec:
+  type: prometheus
+`, nil)
+	applyPipeline(t, "dotted", map[string]any{"TargetRole": "leaf", "SubGroup": "interface_metrics"})
+	s.K8s.Patch(t, s.K8s.Pipeline(t, "dotted"), `{"spec":{"outputs":{"outputRefs":["metrics.v1"]}}}`)
+	s.GnmiGen.AssertCollectedOnce(t, 1, leaf1, leaf2)
+	harness.Wait(t, harness.Medium, "metrics on the dotted output", func() (bool, string) {
+		body, err := s.K8s.ScrapeClusterPrometheusQuiet(cluster, "dotted", "metrics.v1")
+		if err != nil {
+			return false, err.Error()
+		}
+		return harness.SampleCount(body) > 0, "no samples yet"
+	})
+
+	waitIdle(t)
+}
+
+// TestPipe016_EveryAcceptedValueReachesTheCollector sends each mode, encoding and option
+// a Subscription or TargetProfile may have to a real collector. All pipelines share one
+// config, so a single value it refuses would stop the whole cluster.
+func TestPipe016_EveryAcceptedValueReachesTheCollector(t *testing.T) {
+	waitClusterReady(t)
+	waitIdle(t)
+
+	specs := []string{
+		`{"paths": ["/"], "prefix": "/interface", "target": "x", "qos": 3, "depth": 2}`,
+		`{"paths": ["/"], "mode": "STREAM/SAMPLE", "sampleInterval": "1s", "heartbeatInterval": "1m", "updatesOnly": true, "suppressRedundant": true}`,
+		`{"mode": "STREAM", "streamSubscriptions": ["accepted-0", "accepted-1"]}`,
+	}
+	for _, mode := range []string{"ONCE", "POLL", "STREAM", "STREAM/SAMPLE", "STREAM/ON_CHANGE", "STREAM/TARGET_DEFINED"} {
+		specs = append(specs, fmt.Sprintf(`{"paths": ["/"], "mode": %q}`, mode))
+	}
+	encodings := []string{"JSON", "BYTES", "PROTO", "ASCII", "JSON_IETF"}
+	for _, encoding := range encodings {
+		specs = append(specs, fmt.Sprintf(`{"paths": ["/"], "encoding": %q}`, encoding))
+	}
+	for i, spec := range specs {
+		s.K8s.ApplyYAML(t, fmt.Sprintf(`
+apiVersion: operator.gnmic.dev/v1alpha1
+kind: Subscription
+metadata:
+  name: accepted-%d
+  labels: {group: accepted}
+spec: %s
+`, i, spec), nil)
+	}
+	// Nothing listens on the address: only the config matters here.
+	for i, encoding := range encodings {
+		s.K8s.ApplyYAML(t, fmt.Sprintf(`
+apiVersion: operator.gnmic.dev/v1alpha1
+kind: TargetProfile
+metadata:
+  name: accepted-%[1]d
+spec:
+  encoding: %[2]s
+  tls: {minVersion: "1.2", maxVersion: "1.3", serverName: x}
+  labels: {site: lab}
+  gzipCompression: true
+  tcpKeepAlive: 10s
+  grpcKeepAlive: {time: 10s, timeout: 5s, permitWithoutStream: true}
+---
+apiVersion: operator.gnmic.dev/v1alpha1
+kind: Target
+metadata:
+  name: accepted-%[1]d
+  labels: {role: accepted}
+spec:
+  address: 127.0.0.1:1
+  profile: accepted-%[1]d
+`, i, encoding), nil)
+	}
+
+	applyPipeline(t, "accepted", map[string]any{"TargetRole": "accepted", "SubGroup": "accepted"})
+	harness.Wait(t, harness.Medium, "the collector takes the config", func() (bool, string) {
+		st := s.K8s.Cluster(t, cluster).Status
+		applied := meta.FindStatusCondition(st.Conditions, harness.CondConfigApplied)
+		return int(st.SubscriptionsCount) == len(specs) && int(st.TargetsCount) == len(encodings) &&
+				applied != nil && applied.Status == metav1.ConditionTrue,
+			fmt.Sprintf("%d subscriptions, %d targets, %+v", st.SubscriptionsCount, st.TargetsCount, applied)
+	})
+
+	waitIdle(t)
+}
+
+// TestPipe017_KnownBug_HistoryStopsTheCluster: spec.history is accepted, but gNMIc cannot
+// decode the times in it and refuses the config of every pipeline. When this fails
+// because the config is applied, the bug is fixed: move history to TestPipe016.
+func TestPipe017_KnownBug_HistoryStopsTheCluster(t *testing.T) {
+	waitClusterReady(t)
+	waitIdle(t)
+
+	applyPipeline(t, "healthy", map[string]any{"TargetRefs": []string{leaf1}, "SubGroup": "interface_metrics"})
+	s.GnmiGen.WaitStreams(t, leaf1, 1)
+
+	s.K8s.ApplyYAML(t, `
+apiVersion: operator.gnmic.dev/v1alpha1
+kind: Subscription
+metadata:
+  name: with-history
+  labels: {group: with_history}
+spec:
+  paths: ["/"]
+  mode: ONCE
+  history:
+    snapshot: "2026-01-01T00:00:00Z"
+`, nil)
+	applyPipeline(t, "history", map[string]any{"TargetRefs": []string{spine1}, "SubGroup": "with_history"})
+	harness.WaitClusterCondition(t, s.K8s, cluster, harness.CondConfigApplied, metav1.ConditionFalse, harness.Medium)
+	applied := meta.FindStatusCondition(s.K8s.Cluster(t, cluster).Status.Conditions, harness.CondConfigApplied)
+	// gNMIc names the subscription and field in its answer; the status keeps only the code.
+	if applied == nil || !strings.Contains(applied.Message, "400") {
+		t.Errorf("ConfigApplied = %+v, want the collector's 400", applied)
+	}
+
+	// A change to the pipeline that has nothing to do with it does not arrive.
+	s.K8s.Patch(t, s.K8s.Pipeline(t, "healthy"), `{"spec":{"targetRefs":["`+leaf1+`","`+leaf2+`"]}}`)
+	harness.Consistently(t, 10*time.Second, time.Second, "the healthy pipeline is stuck", func() (bool, string) {
+		n := s.GnmiGen.StreamCount(leaf2)
+		return n == 0, fmt.Sprintf("leaf2 has %d streams", n)
+	})
+
+	s.K8s.DeleteNow(t, s.K8s.Pipeline(t, "history"))
+	s.GnmiGen.AssertCollectedOnce(t, 1, leaf1, leaf2)
+	harness.WaitClusterReady(t, s.K8s, cluster)
+
+	waitIdle(t)
+}

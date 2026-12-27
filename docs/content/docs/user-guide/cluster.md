@@ -454,7 +454,10 @@ When you create a Cluster, the operator creates:
 | StatefulSet | `gnmic-{cluster-name}` | Runs gNMIc pods |
 | Service (Headless) | `gnmic-{cluster-name}` | Pod DNS resolution |
 | ConfigMap | `gnmic-{cluster-name}-config` | Base gNMIc configuration |
-| Service (per Prometheus output) | `gnmic-{cluster-name}-prom-{output}` | Prometheus metrics endpoint |
+| Service (per Prometheus output) | `gnmic-{cluster-name}-prom-{pipeline}-{output}` | Prometheus metrics endpoint |
+
+A Prometheus Service name that is longer than 63 characters or contains a dot is
+shortened, has its dots replaced by dashes, and ends in a hash.
 
 ## Status
 
@@ -515,7 +518,8 @@ already running keep collecting with the configuration they have.
 | `WaitingForPods` | Not all replicas are ready yet |
 | `NoSubscriptions` | Pipelines select targets but no subscriptions |
 | `UnresolvedReferences` | Every pipeline references a resource that does not exist |
-| `ReconcileFailed` | An error stopped the operator before it could apply the configuration, such as a missing credentials Secret |
+| `InvalidPipelines` | No pipeline can be applied, and at least one has invalid configuration; see the status of the Pipelines |
+| `ReconcileFailed` | An error stopped the operator before it could apply the configuration, such as a failed call to the API server |
 | `ConfigurationFailed` | A pod rejected the configuration or could not be reached |
 
 ## Scaling

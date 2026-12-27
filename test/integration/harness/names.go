@@ -49,16 +49,18 @@ func ControllerCAConfigMap(cluster string) string {
 
 // PromServiceName mirrors naming.PrometheusServiceName, including the
 // cut-and-hash applied when the joined name exceeds the 63-character Service
-// limit.
+// limit or contains a dot.
 func PromServiceName(cluster, pipeline, output string) string {
 	const maxLen = 63
 	name := fmt.Sprintf("%s%s-prom-%s-%s", resourcePrefix, cluster, pipeline, output)
-	if len(name) <= maxLen {
+	if len(name) <= maxLen && !strings.Contains(name, ".") {
 		return name
 	}
 	sum := sha256.Sum256([]byte(name))
 	suffix := hex.EncodeToString(sum[:])[:8]
-	return strings.TrimRight(name[:maxLen-len(suffix)-1], "-") + "-" + suffix
+	head := strings.ReplaceAll(name, ".", "-")
+	head = head[:min(len(head), maxLen-len(suffix)-1)]
+	return strings.TrimRight(head, "-") + "-" + suffix
 }
 
 func PodName(cluster string, ordinal int) string {

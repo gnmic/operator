@@ -163,6 +163,9 @@ func ParseListenPort(listen string) (int32, error) {
 	if err != nil {
 		return 0, fmt.Errorf("failed to parse port from listen: %s", listen)
 	}
+	if port < 0 || port > 65535 {
+		return 0, fmt.Errorf("port out of range in listen: %s", listen)
+	}
 	return int32(port), nil
 }
 
