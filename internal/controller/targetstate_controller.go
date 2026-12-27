@@ -241,6 +241,8 @@ func (r *TargetStateReconciler) runStream(ctx context.Context, cluster *gnmicv1a
 
 // processEvents reads from the events channel, updates Target CR statuses,
 // and periodically polls the pod for a full state snapshot to catch missed events.
+// Events that arrive while a write is in progress are reduced to the latest one
+// per target.
 // Returns true if at least one event was received (indicating the connection was live).
 func (r *TargetStateReconciler) processEvents(
 	ctx context.Context,
@@ -253,6 +255,10 @@ func (r *TargetStateReconciler) processEvents(
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 
+	latestCtx, stopLatest := context.WithCancel(ctx)
+	defer stopLatest()
+	latest := latestPerTarget(latestCtx, events)
+
 	receivedEvents := false
 	for {
 		select {
@@ -263,7 +269,7 @@ func (r *TargetStateReconciler) processEvents(
 				logger.Error(err, "SSE stream ended with error")
 			}
 			return receivedEvents
-		case event := <-events:
+		case event := <-latest:
 			receivedEvents = true
 			r.handleEvent(ctx, event, clusterName, podName)
 		case <-ticker.C:

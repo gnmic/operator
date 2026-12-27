@@ -31,12 +31,15 @@ const staleSweepInterval = 5 * time.Minute
 // timestamp of the last state *transition*, not the time the state was read, so
 // it is stable while nothing changes. Were it a read timestamp, including it
 // here would defeat the whole comparison — every poll would look like a change.
+//
+// It is compared in whole seconds because that is all a stored metav1.Time
+// keeps, while gNMIc reports nanoseconds: an exact comparison never matches.
 func clusterTargetStateEqual(a, b gnmicv1alpha1.ClusterTargetState) bool {
 	return a.Pod == b.Pod &&
 		a.State == b.State &&
 		a.FailedReason == b.FailedReason &&
 		a.ConnectionState == b.ConnectionState &&
-		a.LastUpdated.Equal(&b.LastUpdated) &&
+		a.LastUpdated.Unix() == b.LastUpdated.Unix() &&
 		maps.Equal(a.Subscriptions, b.Subscriptions)
 }
 
