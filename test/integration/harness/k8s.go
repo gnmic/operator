@@ -587,6 +587,11 @@ func (k *K8s) listOperatorPods() ([]corev1.Pod, error) {
 // OperatorLogs returns recent controller-manager logs from gnmic-system.
 func (k *K8s) OperatorLogs(t *testing.T, since time.Duration) string {
 	t.Helper()
+	return k.operatorLogs(since)
+}
+
+// operatorLogs is OperatorLogs for callers outside a test, such as Suite.Dump.
+func (k *K8s) operatorLogs(since time.Duration) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	pods, err := k.listOperatorPods()

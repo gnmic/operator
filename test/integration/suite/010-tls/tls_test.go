@@ -428,9 +428,10 @@ func TestTLS001_ClientCertsMounted(t *testing.T) {
 		t.Fatalf("client TLS files not readable in pod: crt=%q key=%q", crt, key)
 	}
 
-	// CertificatesReady is only published for api.tls today; clientTLS gates
-	// reconcile by requeue instead. Ready on the Cluster is the readiness signal.
 	c := s.K8s.Cluster(t, name)
+	if !conditionTrue(c, harness.CondCertificatesReady) {
+		t.Error("CertificatesReady is not True after clientTLS issuance")
+	}
 	if !conditionTrue(c, harness.CondReady) {
 		t.Fatal("Cluster Ready is not True after clientTLS issuance")
 	}
@@ -457,6 +458,8 @@ func TestTLS002_MissingIssuerGatesReady(t *testing.T) {
 		return true, "not ready yet"
 	})
 
+	harness.WaitClusterCondition(t, s.K8s, name, harness.CondCertificatesReady, metav1.ConditionFalse, harness.Short)
+	harness.WaitClusterCondition(t, s.K8s, name, harness.CondReady, metav1.ConditionFalse, harness.Short)
 	harness.Consistently(t, 5*time.Second, time.Second, "Cluster stays not Ready", func() (bool, string) {
 		var c gnmicv1alpha1.Cluster
 		if err := s.K8s.Client.Get(s.Ctx, types.NamespacedName{Namespace: s.Namespace, Name: name}, &c); err != nil {
@@ -495,6 +498,7 @@ spec:
 
 	waitCertReady(t, certName)
 	waitClusterReady(t, name)
+	harness.WaitClusterCondition(t, s.K8s, name, harness.CondCertificatesReady, metav1.ConditionTrue, harness.Short)
 }
 
 // 010-3: TargetProfile tls:{} collects TLS targets; same profile fails on plaintext.

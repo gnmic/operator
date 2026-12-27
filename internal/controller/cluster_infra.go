@@ -28,11 +28,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
-
-	"github.com/go-logr/logr"
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 	"github.com/gnmic/operator/internal/gnmic"
@@ -313,59 +310,52 @@ func certManagerIssued(tls *gnmicv1alpha1.ClusterTLSConfig) bool {
 	return tls != nil && tls.IssuerRef != "" && !tls.UseCSIDriver
 }
 
-// certificateGate turns a (ready, err) pair from one of the certificate reconcilers
-// into the caller's return: stop is true on error or while the certificates are not
-// ready yet, in which case the result asks for a short requeue.
-func certificateGate(logger logr.Logger, what string, ready bool, err error) (ctrl.Result, bool, error) {
-	if err != nil {
-		return ctrl.Result{}, true, err
-	}
-	if !ready {
-		logger.Info("waiting for " + what + " certificates to be ready")
-		return ctrl.Result{RequeueAfter: certificateReadyRequeue}, true, nil
-	}
-	return ctrl.Result{}, false, nil
-}
-
 // reconcileInfrastructure creates what the collector pods depend on before the
 // StatefulSet is touched: the headless Service, cert-manager Certificates for the
 // API, tunnel and client sides when cert-manager issues them, the controller CA copy
-// used for mTLS client verification, and the gRPC tunnel Service. wait is true when a
-// certificate is not ready yet; the caller returns the result unchanged.
-func (r *ClusterReconciler) reconcileInfrastructure(ctx context.Context, cluster *gnmicv1alpha1.Cluster) (ctrl.Result, bool, error) {
-	logger := log.FromContext(ctx)
-
+// used for mTLS client verification, and the gRPC tunnel Service. It stops at the first
+// certificate that is not ready yet and returns which one, or "" when nothing is pending.
+func (r *ClusterReconciler) reconcileInfrastructure(ctx context.Context, cluster *gnmicv1alpha1.Cluster) (pendingCertificates string, err error) {
 	if err := r.reconcileHeadlessService(ctx, cluster); err != nil {
-		return ctrl.Result{}, false, err
+		return "", err
 	}
 	if certManagerIssued(apiTLS(cluster)) {
 		ready, err := r.reconcileCertificates(ctx, cluster)
-		if res, stop, err := certificateGate(logger, "TLS", ready, err); stop {
-			return res, true, err
+		if err != nil {
+			return "", err
+		}
+		if !ready {
+			return "API TLS", nil
 		}
 	}
 	if tls := apiTLS(cluster); tls != nil && tls.IssuerRef != "" {
 		if err := r.reconcileControllerCA(ctx, cluster); err != nil {
-			return ctrl.Result{}, false, err
+			return "", err
 		}
 	}
 	if certManagerIssued(tunnelTLS(cluster)) {
 		ready, err := r.reconcileTunnelCertificates(ctx, cluster)
-		if res, stop, err := certificateGate(logger, "tunnel TLS", ready, err); stop {
-			return res, true, err
+		if err != nil {
+			return "", err
+		}
+		if !ready {
+			return "tunnel TLS", nil
 		}
 	}
 	// client certificates are what gNMIc presents to targets that require mTLS
 	if certManagerIssued(cluster.Spec.ClientTLS) {
 		ready, err := r.reconcileClientTLSCertificates(ctx, cluster)
-		if res, stop, err := certificateGate(logger, "client TLS", ready, err); stop {
-			return res, true, err
+		if err != nil {
+			return "", err
+		}
+		if !ready {
+			return "client TLS", nil
 		}
 	}
 	if cluster.Spec.GRPCTunnel != nil {
 		if err := r.reconcileTunnelService(ctx, cluster); err != nil {
-			return ctrl.Result{}, false, err
+			return "", err
 		}
 	}
-	return ctrl.Result{}, false, nil
+	return "", nil
 }

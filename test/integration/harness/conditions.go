@@ -26,7 +26,9 @@ const (
 	CondResourcesResolved = "ResourcesResolved"
 )
 
-// WaitClusterCondition waits for a condition on a Cluster.
+// WaitClusterCondition waits for a condition on a Cluster, as observed for the current
+// spec. Without the generation check, a wait that follows a spec edit is satisfied by
+// the condition left over from before it.
 func WaitClusterCondition(t *testing.T, k *K8s, name, condType string, want metav1.ConditionStatus, timeout time.Duration) {
 	t.Helper()
 	Wait(t, timeout, fmt.Sprintf("Cluster %s condition %s=%s", name, condType, want), func() (bool, string) {
@@ -38,7 +40,9 @@ func WaitClusterCondition(t *testing.T, k *K8s, name, condType string, want meta
 		if cond == nil {
 			return false, "condition not present"
 		}
-		return cond.Status == want, fmt.Sprintf("status=%s reason=%s message=%s", cond.Status, cond.Reason, cond.Message)
+		return cond.Status == want && cond.ObservedGeneration == c.Generation,
+			fmt.Sprintf("status=%s reason=%s message=%q observedGeneration=%d generation=%d",
+				cond.Status, cond.Reason, cond.Message, cond.ObservedGeneration, c.Generation)
 	})
 }
 

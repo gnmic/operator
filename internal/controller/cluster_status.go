@@ -23,14 +23,17 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 	"github.com/gnmic/operator/internal/gnmic"
+	"github.com/gnmic/operator/internal/naming"
 )
 
 // clusterStatusEqual compares two ClusterStatus structs for equality
@@ -41,7 +44,8 @@ func clusterStatusEqual(a, b gnmicv1alpha1.ClusterStatus) bool {
 		a.UnassignedTargets != b.UnassignedTargets ||
 		a.SubscriptionsCount != b.SubscriptionsCount ||
 		a.InputsCount != b.InputsCount ||
-		a.OutputsCount != b.OutputsCount {
+		a.OutputsCount != b.OutputsCount ||
+		a.Selector != b.Selector {
 		return false
 	}
 	if len(a.Conditions) != len(b.Conditions) {
@@ -51,7 +55,8 @@ func clusterStatusEqual(a, b gnmicv1alpha1.ClusterStatus) bool {
 		if a.Conditions[i].Type != b.Conditions[i].Type ||
 			a.Conditions[i].Status != b.Conditions[i].Status ||
 			a.Conditions[i].Reason != b.Conditions[i].Reason ||
-			a.Conditions[i].Message != b.Conditions[i].Message {
+			a.Conditions[i].Message != b.Conditions[i].Message ||
+			a.Conditions[i].ObservedGeneration != b.Conditions[i].ObservedGeneration {
 			return false
 		}
 	}
@@ -89,15 +94,8 @@ func buildClusterStatus(cluster *gnmicv1alpha1.Cluster, statefulSet *appsv1.Stat
 
 	now := metav1.Now()
 	status.Conditions = append(status.Conditions, readyCondition(cluster, statefulSet, outcome, now))
-	if tls := apiTLS(cluster); tls != nil && tls.IssuerRef != "" {
-		status.Conditions = append(status.Conditions, metav1.Condition{
-			Type:               ConditionTypeCertificatesReady,
-			Status:             metav1.ConditionTrue,
-			ObservedGeneration: cluster.Generation,
-			LastTransitionTime: now,
-			Reason:             "CertificatesIssued",
-			Message:            "TLS certificates are ready",
-		})
+	if cond, ok := certificatesCondition(cluster, outcome, now); ok {
+		status.Conditions = append(status.Conditions, cond)
 	}
 	status.Conditions = append(status.Conditions, configAppliedCondition(cluster, outcome, now))
 	if cond, ok := capacityCondition(cluster, outcome, now); ok {
@@ -105,6 +103,98 @@ func buildClusterStatus(cluster *gnmicv1alpha1.Cluster, statefulSet *appsv1.Stat
 	}
 
 	return status
+}
+
+// clusterPass records how far one reconcile got, so that finishPass can report it
+// wherever it stopped. Fields left at their zero value were not reached.
+type clusterPass struct {
+	// infrastructureChecked is true once the certificate state is known.
+	infrastructureChecked bool
+	statefulSet           *appsv1.StatefulSet
+	pipelineCount         int
+	resolved              *resolvedPipelines
+	outcome               applyOutcome
+	// superseded is true when the pass is about to be re-run on newer input and
+	// has nothing worth reporting.
+	superseded bool
+}
+
+// finishPass writes the Cluster status for a pass, however it ended, and returns what
+// Reconcile should. It is the only way out of a pass, so a wait or an error can never
+// leave the status of an earlier, healthier pass in place.
+func (r *ClusterReconciler) finishPass(ctx context.Context, cluster *gnmicv1alpha1.Cluster, pass *clusterPass, res ctrl.Result, passErr error) (ctrl.Result, error) {
+	// A conflict only means a cached read was behind; the retry settles it, and
+	// reporting it would flip Ready for no reason. A cancelled context is a shutdown.
+	if pass.superseded || apierrors.IsConflict(passErr) || ctx.Err() != nil {
+		return res, passErr
+	}
+	if passErr != nil {
+		pass.outcome = applyOutcome{blocked: &blockedApply{
+			reason:  ReasonReconcileFailed,
+			message: truncateMessage(passErr.Error()),
+		}}
+	}
+
+	err := r.reportPass(ctx, cluster, pass)
+	if passErr != nil {
+		if err != nil {
+			log.FromContext(ctx).Error(err, "failed to report the reconcile error in the cluster status")
+		}
+		return res, passErr
+	}
+	if err != nil {
+		// the Cluster may have been deleted while the pass was running
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	return res, nil
+}
+
+// reportPass builds the status for pass and writes it.
+func (r *ClusterReconciler) reportPass(ctx context.Context, cluster *gnmicv1alpha1.Cluster, pass *clusterPass) error {
+	statefulSet := pass.statefulSet
+	if statefulSet == nil {
+		// Stopped before the StatefulSet phase; pods from an earlier pass may still run.
+		statefulSet = &appsv1.StatefulSet{}
+		key := types.NamespacedName{Name: naming.StatefulSetName(cluster.Name), Namespace: cluster.Namespace}
+		if err := r.Get(ctx, key, statefulSet); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	var data map[string]*gnmic.PipelineData
+	if pass.resolved != nil {
+		data = pass.resolved.data
+	}
+	status := buildClusterStatus(cluster, statefulSet, pass.pipelineCount, data, pass.outcome)
+	carryUnknownStatus(&status, cluster.Status, pass)
+	return r.writeClusterStatus(ctx, cluster, status)
+}
+
+// carryUnknownStatus copies from prior what this pass did not work out. A pass that
+// stopped early has not learned that there are no targets, or that they all fit.
+func carryUnknownStatus(status *gnmicv1alpha1.ClusterStatus, prior gnmicv1alpha1.ClusterStatus, pass *clusterPass) {
+	carryCondition := func(conditionType string) {
+		if cond := meta.FindStatusCondition(prior.Conditions, conditionType); cond != nil {
+			meta.RemoveStatusCondition(&status.Conditions, conditionType)
+			status.Conditions = append(status.Conditions, *cond)
+		}
+	}
+	if pass.resolved == nil {
+		status.PipelinesCount = prior.PipelinesCount
+		status.TargetsCount = prior.TargetsCount
+		status.SubscriptionsCount = prior.SubscriptionsCount
+		status.InputsCount = prior.InputsCount
+		status.OutputsCount = prior.OutputsCount
+	}
+	if !pass.infrastructureChecked {
+		meta.RemoveStatusCondition(&status.Conditions, ConditionTypeCertificatesReady)
+		carryCondition(ConditionTypeCertificatesReady)
+	}
+	// Targets are placed as part of the apply. Without one, the pods keep the
+	// placement they had.
+	if !pass.outcome.applied {
+		status.UnassignedTargets = prior.UnassignedTargets
+		carryCondition(ConditionTypeCapacityExhausted)
+	}
 }
 
 // uniqueResourceCounts counts the distinct targets, subscriptions, inputs and outputs
@@ -151,17 +241,44 @@ func readyCondition(cluster *gnmicv1alpha1.Cluster, statefulSet *appsv1.Stateful
 	default:
 		cond.Status = metav1.ConditionFalse
 		cond.Reason = "ClusterNotReady"
-		if statefulSet.Status.ReadyReplicas == 0 {
+		switch {
+		case outcome.blocked != nil:
+			cond.Message = outcome.blocked.message
+		case statefulSet.Status.ReadyReplicas == 0:
 			cond.Message = "Waiting for pods to be ready"
-		} else {
+		default:
 			cond.Message = "Configuration not yet applied"
 		}
 	}
 	return cond
 }
 
+// certificatesCondition reports the certificates the pods mount. It is only set when
+// the cluster has any.
+func certificatesCondition(cluster *gnmicv1alpha1.Cluster, outcome applyOutcome, now metav1.Time) (metav1.Condition, bool) {
+	api := apiTLS(cluster)
+	if (api == nil || api.IssuerRef == "") && !certManagerIssued(tunnelTLS(cluster)) && !certManagerIssued(cluster.Spec.ClientTLS) {
+		return metav1.Condition{}, false
+	}
+	cond := metav1.Condition{
+		Type:               ConditionTypeCertificatesReady,
+		Status:             metav1.ConditionTrue,
+		ObservedGeneration: cluster.Generation,
+		LastTransitionTime: now,
+		Reason:             "CertificatesIssued",
+		Message:            "TLS certificates are ready",
+	}
+	if outcome.pendingCertificates != "" {
+		cond.Status = metav1.ConditionFalse
+		cond.Reason = "CertificatesPending"
+		cond.Message = fmt.Sprintf("Waiting for %s certificates to be ready", outcome.pendingCertificates)
+	}
+	return cond, true
+}
+
 // configAppliedCondition distinguishes a plan that reached the pods, one that was
-// deliberately withheld over unresolved references, and one that failed.
+// deliberately withheld over unresolved references, one that could not be sent yet,
+// and one that failed.
 func configAppliedCondition(cluster *gnmicv1alpha1.Cluster, outcome applyOutcome, now metav1.Time) metav1.Condition {
 	cond := metav1.Condition{
 		Type:               ConditionTypeConfigApplied,
@@ -180,14 +297,14 @@ func configAppliedCondition(cluster *gnmicv1alpha1.Cluster, outcome applyOutcome
 		cond.Reason = ReasonUnresolvedReferences
 		cond.Message = fmt.Sprintf(
 			"%d pipeline(s) have unresolved references; the collectors keep their current configuration", outcome.skippedPipelines)
+	case outcome.blocked != nil:
+		cond.Status = metav1.ConditionFalse
+		cond.Reason = outcome.blocked.reason
+		cond.Message = outcome.blocked.message
 	default:
 		cond.Status = metav1.ConditionFalse
 		cond.Reason = "ConfigurationFailed"
-		if outcome.err != nil {
-			cond.Message = fmt.Sprintf("Failed to apply configuration: %v", outcome.err)
-		} else {
-			cond.Message = "Waiting for pods to be ready"
-		}
+		cond.Message = fmt.Sprintf("Failed to apply configuration: %v", outcome.err)
 	}
 	return cond
 }

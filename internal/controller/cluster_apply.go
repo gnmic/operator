@@ -246,11 +246,22 @@ type applyOutcome struct {
 	skippedPipelines int
 	// numPods is how many pods the plan was distributed over.
 	numPods int
+	// blocked is set when the pass ended before the apply, and says why.
+	blocked *blockedApply
+	// pendingCertificates names the certificates the pass is waiting for, if any.
+	pendingCertificates string
+}
+
+// blockedApply is why a pass never got to send the plan, as reported on ConfigApplied.
+type blockedApply struct {
+	reason  string
+	message string
 }
 
 // applyPlan pushes the plan to the collector pods once they are all ready. wait is
 // true when the apply has to be postponed, with the result to return: pods still
-// rolling out, or Pipeline membership changed while the plan was being built.
+// rolling out (outcome.blocked is set), or Pipeline membership changed while the plan
+// was being built (it is not).
 func (r *ClusterReconciler) applyPlan(ctx context.Context, cluster *gnmicv1alpha1.Cluster, statefulSet *appsv1.StatefulSet, pipelines []gnmicv1alpha1.Pipeline, resolved *resolvedPipelines) (applyOutcome, ctrl.Result, bool, error) {
 	logger := log.FromContext(ctx)
 	outcome := applyOutcome{
@@ -267,6 +278,10 @@ func (r *ClusterReconciler) applyPlan(ctx context.Context, cluster *gnmicv1alpha
 		// transitions already wake this controller. This requeue is only a backstop for a
 		// missed event; at 1s it re-ran the entire plan build once per second for the whole
 		// duration of a rollout.
+		outcome.blocked = &blockedApply{
+			reason:  ReasonWaitingForPods,
+			message: fmt.Sprintf("Waiting for pods to be ready: %d of %d", statefulSet.Status.ReadyReplicas, desiredReplicas),
+		}
 		return outcome, ctrl.Result{RequeueAfter: readinessBackstopInterval}, true, nil
 	}
 	// A reconcile queued while Pipelines were empty can run after a newer

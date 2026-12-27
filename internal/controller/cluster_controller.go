@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -109,6 +110,19 @@ const (
 	ReasonUnresolvedReferences = "UnresolvedReferences"
 )
 
+// Reasons for ConfigApplied=False on a Cluster when a pass ended before anything was
+// sent to the collectors. A rejected or failed apply is "ConfigurationFailed" instead.
+const (
+	// ReasonWaitingForCertificates means cert-manager has not issued a certificate the pods mount.
+	ReasonWaitingForCertificates = "WaitingForCertificates"
+	// ReasonWaitingForPods means the apply is held until every replica is ready.
+	ReasonWaitingForPods = "WaitingForPods"
+	// ReasonNoSubscriptions means the pipelines select targets but no subscriptions.
+	ReasonNoSubscriptions = "NoSubscriptions"
+	// ReasonReconcileFailed means an error stopped the pass before the apply.
+	ReasonReconcileFailed = "ReconcileFailed"
+)
+
 //+kubebuilder:rbac:groups=operator.gnmic.dev,resources=clusters,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=operator.gnmic.dev,resources=clusters/status,verbs=get;update;patch
 //+kubebuilder:rbac:groups=operator.gnmic.dev,resources=clusters/finalizers,verbs=update
@@ -154,13 +168,37 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return res, err
 	}
 
-	if res, wait, err := r.reconcileInfrastructure(ctx, cluster); err != nil || wait {
-		return res, err
+	pass := &clusterPass{}
+	res, err := r.runPass(ctx, cluster, pass)
+	return r.finishPass(ctx, cluster, pass, res, err)
+}
+
+// runPass takes a live Cluster through infrastructure, StatefulSet, pipeline
+// resolution and apply, recording in pass how far it got. It may return at any point:
+// finishPass writes the status from whatever pass holds.
+func (r *ClusterReconciler) runPass(ctx context.Context, cluster *gnmicv1alpha1.Cluster, pass *clusterPass) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+
+	pendingCertificates, err := r.reconcileInfrastructure(ctx, cluster)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
+	pass.infrastructureChecked = true
+	if pendingCertificates != "" {
+		logger.Info("waiting for " + pendingCertificates + " certificates to be ready")
+		pass.outcome.pendingCertificates = pendingCertificates
+		pass.outcome.blocked = &blockedApply{
+			reason:  ReasonWaitingForCertificates,
+			message: fmt.Sprintf("Waiting for %s certificates to be ready", pendingCertificates),
+		}
+		return ctrl.Result{RequeueAfter: certificateReadyRequeue}, nil
+	}
+
 	statefulSet, err := r.reconcileStatefulSet(ctx, cluster)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	pass.statefulSet = statefulSet
 	logger.Info("reconciled cluster statefulset", "replicas", ptr.Deref(statefulSet.Spec.Replicas, 0), "image", statefulSet.Spec.Template.Spec.Containers[0].Image)
 
 	// Per-pod certificates from an earlier operator are removed only once every
@@ -182,10 +220,16 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	pass.pipelineCount = len(pipelines)
+	pass.resolved = resolved
 	r.CachePlan(cluster.Namespace, cluster.Name, resolved.plan)
 
 	if resolved.targetsWithoutSubscriptions() {
 		logger.Info("apply plan has targets but no subscriptions, skipping apply (likely a transient cache read) and requeueing")
+		pass.outcome.blocked = &blockedApply{
+			reason:  ReasonNoSubscriptions,
+			message: "Pipelines select targets but no subscriptions; the collectors keep their current configuration",
+		}
 		return ctrl.Result{RequeueAfter: transientReadRequeue}, nil
 	}
 	if resolved.suppressApply() {
@@ -201,13 +245,15 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	outcome, res, wait, err := r.applyPlan(ctx, cluster, statefulSet, pipelines, resolved)
-	if err != nil || wait {
-		return res, err
-	}
-
-	status := buildClusterStatus(cluster, statefulSet, len(pipelines), resolved.data, outcome)
-	if err := r.writeClusterStatus(ctx, cluster, status); err != nil {
+	pass.outcome = outcome
+	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if wait {
+		// Without a reason to report, the pass was overtaken by a Pipeline change
+		// and runs again at once; its counters are already out of date.
+		pass.superseded = outcome.blocked == nil
+		return res, nil
 	}
 	return requeueFor(outcome, len(pipelines)), nil
 }
