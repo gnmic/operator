@@ -2,14 +2,17 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 	"github.com/gnmic/operator/internal/naming"
@@ -83,6 +86,76 @@ func TestStartupSettingsReachRunningStatefulSet(t *testing.T) {
 	}
 	if third.Spec.Template.Annotations[naming.AnnotationBootstrapConfig] != secondHash {
 		t.Fatal("bootstrap annotation changed without a config change")
+	}
+}
+
+// Releases up to 0.6.0 put no config checksum on the pod template. Upgrading must not
+// restart their collectors, but a config change still has to, even when the operator
+// fails between updating the ConfigMap and the StatefulSet.
+func TestStatefulSetOfOldReleaseRollsOnlyOnConfigChange(t *testing.T) {
+	scheme := unresolvedScheme(t)
+	failUpdates := false
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if _, ok := obj.(*appsv1.StatefulSet); ok && failUpdates {
+				return errors.New("connection lost")
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	}).Build()
+	r := NewClusterReconcilerForTest()
+	r.Client = cl
+	r.Scheme = scheme
+	cluster := readyCluster()
+	cluster.Spec.API = &gnmicv1alpha1.APIConfig{RestPort: 7890}
+	ctx := context.Background()
+	reconcile := func() error {
+		_, err := r.reconcileStatefulSet(ctx, cluster)
+		return err
+	}
+
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	old := getCollectorStatefulSet(t, cl)
+	old.Spec.Template.Annotations = nil
+	if err := cl.Update(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 3 {
+		if err := reconcile(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upgraded := getCollectorStatefulSet(t, cl)
+	if !apiequality.Semantic.DeepEqual(upgraded.Spec, old.Spec) {
+		t.Fatalf("the upgrade changed the StatefulSet:\n from %+v\n to   %+v", old.Spec, upgraded.Spec)
+	}
+
+	var cm corev1.ConfigMap
+	key := types.NamespacedName{Name: naming.ConfigMapName(cluster.Name), Namespace: cluster.Namespace}
+	if err := cl.Get(ctx, key, &cm); err != nil {
+		t.Fatal(err)
+	}
+	oldHash := bootstrapConfigHash(cm.Data)
+	cluster.Spec.API.RestPort = 7891
+	failUpdates = true
+	if err := reconcile(); err == nil {
+		t.Fatal("the failed update was not reported")
+	}
+	if err := cl.Get(ctx, key, &cm); err != nil {
+		t.Fatal(err)
+	}
+	if bootstrapConfigHash(cm.Data) == oldHash {
+		t.Fatal("the ConfigMap was not updated before the failure")
+	}
+	failUpdates = false
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if got := getCollectorStatefulSet(t, cl).Spec.Template.Annotations[naming.AnnotationBootstrapConfig]; got != bootstrapConfigHash(cm.Data) {
+		t.Fatalf("checksum on the pod template = %q, want that of the new config", got)
 	}
 }
 

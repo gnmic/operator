@@ -29,5 +29,7 @@ const (
 	// AnnotationBootstrapConfig is a checksum of the collector bootstrap file.
 	// The file is mounted with a subPath, which Kubernetes does not refresh, so
 	// a change to this annotation is what rolls the pods onto the new file.
+	// On a StatefulSet from release 0.6.0 or older it is on the object instead of
+	// the pod template, until the config changes.
 	AnnotationBootstrapConfig = "operator.gnmic.dev/bootstrap-config"
 )

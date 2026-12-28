@@ -226,11 +226,15 @@ integration-env-up: install-kind ## Create the integration kind cluster and depl
 	else \
 		kind create cluster --name $(IT_CLUSTER_NAME); \
 	fi
+	$(MAKE) integration-cert-manager
+	$(MAKE) integration-images
+	$(MAKE) integration-deploy-operator
+
+.PHONY: integration-cert-manager
+integration-cert-manager:
 	$(IT_KUBECTL) apply -f https://github.com/cert-manager/cert-manager/releases/download/$(CERT_MANAGER_VERSION)/cert-manager.yaml
 	@echo "waiting for cert-manager..."
 	$(IT_KUBECTL) wait --namespace cert-manager --for=condition=Available deployment --all --timeout=180s
-	$(MAKE) integration-images
-	$(MAKE) integration-deploy-operator
 
 .PHONY: gnmic-image
 gnmic-image: ## Build GNMIC_IMAGE from GNMIC_GIT_REF, or pull it when the ref is unset
@@ -317,7 +321,8 @@ integration-suites: ## List the available integration suites
 # CI entrypoint: create the gnmic-it cluster, run every suite, always tear down.
 # Suites share no cluster with run-integration-tests, so the two jobs can run
 # in parallel. Serialize suites (-p 1) so namespace teardown cannot race.
-# 013-scale is skipped unless RUN_SCALE=1 (its TestMain exits immediately).
+# 013-scale and 014-upgrade are skipped unless RUN_SCALE=1 / RUN_UPGRADE=1 (their TestMain
+# exits immediately).
 .PHONY: run-integration-tests-v2
 run-integration-tests-v2: ## Bring up the gnmi-gen suite env, run all suites, tear down
 	$(MAKE) integration-env-up
@@ -325,6 +330,30 @@ run-integration-tests-v2: ## Bring up the gnmi-gen suite env, run all suites, te
 	$(MAKE) integration-test IT_PARALLEL=1 || status=$$?; \
 	$(MAKE) integration-env-down; \
 	exit $$status
+
+# The upgrade suite installs, upgrades and rolls back the operator itself, with Helm, so
+# it has a cluster of its own. UPGRADE_FROM is the last release; raise it with each one.
+UPGRADE_FROM         ?= 0.6.0
+UPGRADE_FROM_CHART   ?= oci://ghcr.io/gnmic/operator/charts/gnmic-operator
+UPGRADE_CLUSTER_NAME ?= gnmic-upgrade
+.PHONY: run-upgrade-tests
+run-upgrade-tests: ## Test the upgrade from the last release to this tree, and the rollback
+	$(MAKE) upgrade-env-up IT_CLUSTER_NAME=$(UPGRADE_CLUSTER_NAME)
+	@status=0; \
+	$(MAKE) upgrade-test IT_CLUSTER_NAME=$(UPGRADE_CLUSTER_NAME) || status=$$?; \
+	$(MAKE) integration-env-down IT_CLUSTER_NAME=$(UPGRADE_CLUSTER_NAME); \
+	exit $$status
+
+.PHONY: upgrade-env-up
+upgrade-env-up: install-kind
+	kind create cluster --name $(IT_CLUSTER_NAME)
+	$(MAKE) integration-cert-manager integration-images
+
+.PHONY: upgrade-test
+upgrade-test:
+	RUN_UPGRADE=1 IT_CONTEXT=$(IT_CONTEXT) \
+	UPGRADE_FROM=$(UPGRADE_FROM) UPGRADE_FROM_CHART=$(UPGRADE_FROM_CHART) UPGRADE_TO_IMAGE=$(IT_OPERATOR_IMG) \
+	go test -tags=integration -count=1 -timeout $(IT_TIMEOUT) -v ./$(IT_SUITE_DIR)/014-upgrade/...
 
 # Nightly / local-only fleet suite. Not wired into CI.
 # Override e.g. SCALE_TARGETS=50 SCALE_REPLICAS=2 SCALE_CPU_LIMIT=1 make integration-test-scale
