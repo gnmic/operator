@@ -193,3 +193,7 @@ jobs:
 
       - name: Run integration tests v2
         run: make run-integration-tests-v2 IT_OPERATOR_IMG=gnmic-operator:ci
+
+      # Upgrade from the last release and roll back, on a kind cluster of its own.
+      - name: Run upgrade tests
+        run: make run-upgrade-tests IT_OPERATOR_IMG=gnmic-operator:ci

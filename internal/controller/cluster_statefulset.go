@@ -31,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
@@ -41,6 +42,11 @@ import (
 func (r *ClusterReconciler) reconcileStatefulSet(ctx context.Context, cluster *gnmicv1alpha1.Cluster) (*appsv1.StatefulSet, error) {
 	desired, desiredConfigMap, err := r.buildStatefulSet(cluster)
 	if err != nil {
+		return nil, err
+	}
+
+	// must come before the ConfigMap is updated, see there
+	if err := r.recordBootstrapConfig(ctx, desired.Name, desiredConfigMap); err != nil {
 		return nil, err
 	}
 
@@ -103,10 +109,10 @@ func (r *ClusterReconciler) reconcileStatefulSet(ctx context.Context, cluster *g
 	// The bootstrap file is a subPath mount, so a ConfigMap update does not
 	// reach a running pod. Changing this annotation changes the pod template
 	// and rolls the StatefulSet onto the new file.
-	if current.Spec.Template.Annotations == nil {
-		current.Spec.Template.Annotations = map[string]string{}
-	}
-	if hash := desired.Spec.Template.Annotations[naming.AnnotationBootstrapConfig]; current.Spec.Template.Annotations[naming.AnnotationBootstrapConfig] != hash {
+	if hash := desired.Spec.Template.Annotations[naming.AnnotationBootstrapConfig]; startedWithConfig(&current) != hash {
+		if current.Spec.Template.Annotations == nil {
+			current.Spec.Template.Annotations = map[string]string{}
+		}
 		current.Spec.Template.Annotations[naming.AnnotationBootstrapConfig] = hash
 		needsUpdate = true
 	}
@@ -227,6 +233,42 @@ func containerPortsEqual(a, b []corev1.ContainerPort) bool {
 func bootstrapConfigHash(data map[string]string) string {
 	sum := sha256.Sum256([]byte(data[gNMIcConfigFile]))
 	return hex.EncodeToString(sum[:])
+}
+
+// startedWithConfig returns the checksum of the bootstrap config that the pods of a
+// StatefulSet were rolled out with, or "" when it is not known.
+func startedWithConfig(sts *appsv1.StatefulSet) string {
+	if hash := sts.Spec.Template.Annotations[naming.AnnotationBootstrapConfig]; hash != "" {
+		return hash
+	}
+	return sts.Annotations[naming.AnnotationBootstrapConfig]
+}
+
+// recordBootstrapConfig handles a StatefulSet made by release 0.6.0 or older, whose pod
+// template has no config checksum. Adding one there would restart every collector on
+// upgrade, so the checksum of the live ConfigMap goes on the StatefulSet itself, and the
+// pods roll once the config really changes.
+//
+// It runs before the ConfigMap is updated: afterwards the old content is gone, and a
+// failure in between would lose the rollout.
+func (r *ClusterReconciler) recordBootstrapConfig(ctx context.Context, name string, configMap *corev1.ConfigMap) error {
+	var sts appsv1.StatefulSet
+	if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: configMap.Namespace}, &sts); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if startedWithConfig(&sts) != "" {
+		return nil
+	}
+	var live corev1.ConfigMap
+	if err := r.Get(ctx, client.ObjectKeyFromObject(configMap), &live); err != nil {
+		// without it the running config is unknown, and the pods roll
+		return client.IgnoreNotFound(err)
+	}
+	if sts.Annotations == nil {
+		sts.Annotations = map[string]string{}
+	}
+	sts.Annotations[naming.AnnotationBootstrapConfig] = bootstrapConfigHash(live.Data)
+	return r.Update(ctx, &sts)
 }
 
 // reconcileConfigMap creates or updates the ConfigMap only if content changed

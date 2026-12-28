@@ -1,0 +1,155 @@
+# Written for the old release: only fields and values it accepts.
+#
+#   plain    no TLS, two pods. leaf1 and leaf2 are Targets, leaf3 comes from a TargetSource
+#   secured  tunnel TLS issued by cert-manager, two pods, leaf4 and leaf5
+#   clash    a spec that can never run, but that the old webhook lets in
+apiVersion: v1
+kind: Secret
+metadata:
+  name: sim-credentials
+stringData:
+  username: gnmic
+  password: gnmic
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: operator.gnmic.dev/v1alpha1
+kind: TargetProfile
+metadata:
+  name: default
+spec:
+  credentialsRef: sim-credentials
+  encoding: JSON_IETF
+  timeout: 10s
+  tls: {}
+  retryTimer: 2s
+---
+apiVersion: operator.gnmic.dev/v1alpha1
+kind: Subscription
+metadata:
+  name: counters
+  labels: {suite: "014"}
+spec:
+  mode: STREAM/SAMPLE
+  sampleInterval: 1s
+  encoding: JSON_IETF
+  paths: [/interface/statistics/in-octets]
+---
+apiVersion: operator.gnmic.dev/v1alpha1
+kind: Output
+metadata:
+  name: prom
+  labels: {suite: "014"}
+spec:
+  type: prometheus
+  service:
+    labels: {team: network}
+---
+apiVersion: operator.gnmic.dev/v1alpha1
+kind: Processor
+metadata:
+  name: site
+spec:
+  type: event-add-tag
+  config:
+    condition: "true"
+    add: {site: lab}
+{{- range $cluster := .Clusters }}
+---
+apiVersion: operator.gnmic.dev/v1alpha1
+kind: Cluster
+metadata:
+  name: {{ $cluster }}
+spec:
+  image: {{ $.GnmicImage }}
+  replicas: 2
+  api:
+    restPort: 7890
+  env:
+    - name: NODE
+      valueFrom:
+        fieldRef: {fieldPath: spec.nodeName}
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+{{- if eq $cluster "secured" }}
+  grpcTunnel:
+    port: 57401
+    tls:
+      issuerRef: selfsigned
+    service:
+      type: ClusterIP
+{{- end }}
+---
+apiVersion: operator.gnmic.dev/v1alpha1
+kind: Pipeline
+metadata:
+  name: {{ $cluster }}
+spec:
+  clusterRef: {{ $cluster }}
+  enabled: true
+  targetSelectors:
+    - matchLabels: {fleet: {{ $cluster }}}
+  subscriptionRefs: [counters]
+  outputs:
+    outputSelectors:
+      - matchLabels: {suite: "014"}
+    processorRefs: [site]
+{{- end }}
+{{- range $i, $fleet := .Fleets }}
+---
+apiVersion: operator.gnmic.dev/v1alpha1
+kind: Target
+metadata:
+  name: {{ $fleet.Target }}
+  labels: {fleet: {{ $fleet.Cluster }}}
+spec:
+  address: {{ $.GnmiGenHost }}:{{ $fleet.Port }}
+  profile: default
+{{- end }}
+---
+apiVersion: operator.gnmic.dev/v1alpha1
+kind: TargetSource
+metadata:
+  name: inv
+spec:
+  interval: 1h
+  source:
+    type: Static
+    static:
+      devices:
+        - name: leaf3
+          address: {{ .GnmiGenHost }}:57402
+  target:
+    profile: default
+    labels: {fleet: plain}
+---
+apiVersion: operator.gnmic.dev/v1alpha1
+kind: Cluster
+metadata:
+  name: clash
+spec:
+  image: {{ .GnmicImage }}
+  replicas: 1
+  api:
+    restPort: 7890
+  grpcTunnel:
+    port: 7890
+    service:
+      type: ClusterIP
+---
+# start after end: the old check has it the wrong way round
+apiVersion: operator.gnmic.dev/v1alpha1
+kind: Subscription
+metadata:
+  name: inverted-history
+spec:
+  mode: ONCE
+  paths: [/]
+  history:
+    start: "2026-01-02T00:00:00Z"
+    end: "2026-01-01T00:00:00Z"
