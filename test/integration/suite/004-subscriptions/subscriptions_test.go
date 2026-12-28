@@ -113,6 +113,9 @@ func applySubscription(t *testing.T, name string, vars map[string]any) {
 		"Prefix":            "",
 		"Target":            "",
 		"Paths":             []string{pathIF},
+
+		"Encoding":            "JSON_IETF",
+		"StreamSubscriptions": []string(nil),
 	}
 	for k, v := range vars {
 		base[k] = v
@@ -608,6 +611,22 @@ func TestSub010_RapidSuccessiveEditsConverge(t *testing.T) {
 	s.GnmiGen.ConsistentlyCollectedOnce(t, 15*time.Second, 1, allTargets...)
 	harness.AssertNoRestarts(t, restartsBefore, s.K8s.RestartCounts(t, cluster))
 	harness.AssertNoPanics(t, s.K8s.OperatorLogs(t, time.Since(since)+time.Minute))
+}
+
+// TestSub011_StreamSubscriptionsWithoutMode: STREAM is the default mode, so a subscription
+// that only groups others need not name it.
+func TestSub011_StreamSubscriptionsWithoutMode(t *testing.T) {
+	waitIdle(t)
+	// a child with a mode or encoding is refused by gNMIc: TestKnownBug_StreamSubscriptionChildren
+	applySubscription(t, "child", map[string]any{"Mode": "", "Encoding": "", "Paths": []string{pathIF}})
+	waitStreams(t, 1)
+	applySubscription(t, "group", map[string]any{
+		"Mode": "", "SampleInterval": "", "Paths": []string(nil), "StreamSubscriptions": []string{"child"},
+	})
+	waitStreams(t, 2)
+	waitPathOnAll(t, pathIF)
+	harness.WaitConfigApplied(t, s.K8s, cluster)
+	s.GnmiGen.ConsistentlyCollectedOnce(t, 5*time.Second, 2, allTargets...)
 }
 
 func samePathSet(a, b []string) bool {

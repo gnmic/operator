@@ -6,13 +6,23 @@ description: >
   Changes that matter when upgrading gNMIc Operator
 ---
 
-## 0.6.0
+## 0.7.0
+
+### Validation
+
+**Before upgrading:** nothing to do. Objects that break a rule below keep working as before. They can be edited, with a warning that names the problem, and deleted. Only a change that adds a problem is refused.
+
+- A Cluster scaled to 0 replicas can be deleted. Before, the webhook refused the removal of its finalizer.
+- A Subscription's `history.start` must not be after `history.end`. Before, the check was the wrong way round: it refused valid ranges and accepted inverted ones.
+- `streamSubscriptions` no longer needs `mode`; the default is `STREAM`.
+- `grpcTunnel.port` must differ from `api.restPort` and `api.gnmiPort`.
+- New Clusters cannot have a dot in their name, or more than 46 characters, 45 with `grpcTunnel`. Such Clusters were accepted before, but never deployed.
 
 ### One server certificate per cluster
 
 Clusters with `api.tls` or `grpcTunnel.tls` and `useCSIDriver: false` now get one server certificate for the whole cluster, instead of one certificate per pod.
 
-| | Before 0.6.0 | 0.6.0 |
+| | Before 0.7.0 | 0.7.0 |
 |---|---|---|
 | API certificate | `gnmic-<cluster>-<ordinal>-tls` | `gnmic-<cluster>-api-tls` |
 | Tunnel certificate | `gnmic-<cluster>-<ordinal>-tunnel-tls` | `gnmic-<cluster>-tunnel-tls` |

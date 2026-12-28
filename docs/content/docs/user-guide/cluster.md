@@ -24,6 +24,9 @@ spec:
 
 ## Spec Fields
 
+The pods and Services are named after the Cluster, so its name cannot contain a dot or be
+longer than 46 characters, 45 with `grpcTunnel`.
+
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
 | `replicas` | int32 | Yes | 1 | Number of gNMIc pods to run |
@@ -165,7 +168,7 @@ spec:
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `grpcTunnel.port` | in32 | No | | gRPC tunnel server port number |
+| `grpcTunnel.port` | in32 | No | | gRPC tunnel server port number. Must differ from `api.restPort` and `api.gnmiPort` |
 | `grpcTunnel.tls.issuerRef` | string | No | | CertManager Issuer reference, used to sign the gRPC Tunnel server certificates |
 | `grpcTunnel.tls.issuerKind` | string | No | Issuer | Kind of the issuer named by `issuerRef`, e.g. `ClusterIssuer` or an external kind such as `StepIssuer` |
 | `grpcTunnel.tls.issuerGroup` | string | No | cert-manager.io | API group of the issuer named by `issuerRef`, e.g. `certmanager.step.sm` |
@@ -529,6 +532,9 @@ To scale the cluster, update the `replicas` field:
 ```bash
 kubectl patch cluster telemetry-cluster --type merge -p '{"spec":{"replicas":5}}'
 ```
+
+`kubectl scale cluster telemetry-cluster --replicas=0` stops the cluster: nothing is
+collected until it is scaled up again, and the `Ready` message says so.
 
 Targets are automatically redistributed across pods when scaling. Existing
 assignments are preserved — only targets from removed pods or unassigned targets

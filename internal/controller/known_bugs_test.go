@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
@@ -22,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
+	"github.com/gnmic/operator/internal/gnmic"
 	"github.com/gnmic/operator/internal/testutil"
 )
 
@@ -116,6 +119,75 @@ func TestKnownBug_FailedCleanupOfADeletedClusterIsNotRetried(t *testing.T) {
 		}}).Build()
 	res, err := (&TargetStateReconciler{Client: c}).Reconcile(context.Background(), c1Request)
 	testutil.KnownBug(t, err != nil || res.RequeueAfter > 0, false, true)
+}
+
+// The same goes for a cluster that is scaled down: its Targets go on saying that they are
+// collected by a pod that no longer exists. No stream follows that pod, so the sweep that
+// removes other leftovers never sees them.
+func TestKnownBug_FailedCleanupAfterScalingDownIsNotRetried(t *testing.T) {
+	for _, replicas := range []int32{0, 1} {
+		t.Run(fmt.Sprintf("to %d", replicas), func(t *testing.T) {
+			cluster := readyCluster()
+			cluster.Spec.Replicas = ptr.To(replicas)
+			attempts := 0
+			c := fake.NewClientBuilder().WithScheme(secretWatchScheme(t)).
+				WithObjects(cluster, statefulSet(replicas), targetOwnedBy("gnmic-c1-1")).
+				WithStatusSubresource(&gnmicv1alpha1.Target{}).
+				WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+					attempts++
+					return errors.New("api server unavailable")
+				}}).Build()
+			r := &TargetStateReconciler{Client: c}
+			defer r.stopStreamsForCluster("default", "c1")
+			res, err := r.Reconcile(context.Background(), c1Request)
+			if attempts != 1 {
+				t.Fatalf("%d attempts to write the status, want 1", attempts)
+			}
+			testutil.KnownBug(t, err != nil || res.RequeueAfter > 0, false, true)
+		})
+	}
+}
+
+// Which pod collects what is read back from the Target statuses. While these are missing
+// or behind, the order that keeps a moving target off two pods does not hold.
+func TestKnownBug_PodsAreNotAskedWhatTheyCollect(t *testing.T) {
+	// posts applies the plan and returns what each request made a pod collect
+	posts := func(t *testing.T, plan *gnmic.ApplyPlan, pods int) []string {
+		t.Helper()
+		rec := recordPods(t)
+		if _, err := NewClusterReconcilerForTest().applyConfigToPods(context.Background(), readyCluster(), plan, pods); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, post := range rec.posts {
+			names := slices.Sorted(maps.Keys(post.plan.Targets))
+			got = append(got, fmt.Sprintf("%s: %s", strings.TrimPrefix(post.pod, "gnmic-c1-"), strings.Join(names, " ")))
+		}
+		return got
+	}
+
+	// After a scale-down both controllers start at once. When TargetState is faster, it has
+	// removed the entries of the leaving pod, which is then not told to let go.
+	t.Run("a leaving pod is not drained", func(t *testing.T) {
+		r, c := targetStateReconcilerWith(t, targetOwnedBy("gnmic-c1-1"))
+		r.removeStalePodsFromTargets(context.Background(), "default", "c1", "gnmic-c1", 1)
+		target := listTargets(t, c)["leaf1"]
+		if len(target.Status.ClusterStates) != 0 {
+			t.Fatalf("status = %+v", target.Status)
+		}
+		plan := planWithAssignment(map[int][]string{1: {"leaf1"}})
+		plan.CurrentTargetAssignment = map[int]map[string]struct{}{} // what the statuses now say
+		testutil.KnownBug(t, posts(t, plan, 1), []string{"0: default/leaf1"},
+			[]string{"1: ", "0: ", "0: default/leaf1"})
+	})
+
+	// Pod 1 collects b, but its status is not written yet: b is stopped and started again.
+	t.Run("a target is interrupted for nothing", func(t *testing.T) {
+		plan := planWithAssignment(map[int][]string{0: {"a"}, 1: {"b"}})
+		delete(plan.CurrentTargetAssignment, 1)
+		testutil.KnownBug(t, posts(t, plan, 2), []string{"0: default/a", "1: ", "0: default/a", "1: default/b"},
+			[]string{"0: default/a", "1: default/b", "0: default/a", "1: default/b"})
+	})
 }
 
 // A changed Certificate keeps its old Ready condition until cert-manager gets to it. The

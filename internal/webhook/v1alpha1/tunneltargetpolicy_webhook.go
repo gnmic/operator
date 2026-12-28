@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"regexp"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -83,14 +82,14 @@ var _ admission.Validator[*operatorv1alpha1.TunnelTargetPolicy] = &TunnelTargetP
 func (v *TunnelTargetPolicyCustomValidator) ValidateCreate(_ context.Context, tunneltargetpolicy *operatorv1alpha1.TunnelTargetPolicy) (admission.Warnings, error) {
 	tunneltargetpolicylog.Info("Validation for TunnelTargetPolicy upon creation", "name", tunneltargetpolicy.GetName())
 
-	return nil, validateTunnelTargetPolicySpec(tunneltargetpolicy.GetName(), &tunneltargetpolicy.Spec)
+	return nil, checkCreate("TunnelTargetPolicy", tunneltargetpolicy, validateTunnelTargetPolicy)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type TunnelTargetPolicy.
-func (v *TunnelTargetPolicyCustomValidator) ValidateUpdate(_ context.Context, _ *operatorv1alpha1.TunnelTargetPolicy, tunneltargetpolicy *operatorv1alpha1.TunnelTargetPolicy) (admission.Warnings, error) {
+func (v *TunnelTargetPolicyCustomValidator) ValidateUpdate(_ context.Context, old *operatorv1alpha1.TunnelTargetPolicy, tunneltargetpolicy *operatorv1alpha1.TunnelTargetPolicy) (admission.Warnings, error) {
 	tunneltargetpolicylog.Info("Validation for TunnelTargetPolicy upon update", "name", tunneltargetpolicy.GetName())
 
-	return nil, validateTunnelTargetPolicySpec(tunneltargetpolicy.GetName(), &tunneltargetpolicy.Spec)
+	return checkUpdate("TunnelTargetPolicy", old, tunneltargetpolicy, validateTunnelTargetPolicy)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type TunnelTargetPolicy.
@@ -100,8 +99,12 @@ func (v *TunnelTargetPolicyCustomValidator) ValidateDelete(_ context.Context, tu
 	return nil, nil
 }
 
+func validateTunnelTargetPolicy(tunneltargetpolicy *operatorv1alpha1.TunnelTargetPolicy) field.ErrorList {
+	return validateTunnelTargetPolicySpec(&tunneltargetpolicy.Spec)
+}
+
 // validateTunnelTargetPolicySpec validates the TunnelTargetPolicySpec fields.
-func validateTunnelTargetPolicySpec(name string, spec *operatorv1alpha1.TunnelTargetPolicySpec) error {
+func validateTunnelTargetPolicySpec(spec *operatorv1alpha1.TunnelTargetPolicySpec) field.ErrorList {
 	var allErrs field.ErrorList
 	specPath := field.NewPath("spec")
 
@@ -138,12 +141,5 @@ func validateTunnelTargetPolicySpec(name string, spec *operatorv1alpha1.TunnelTa
 		}
 	}
 
-	if len(allErrs) == 0 {
-		return nil
-	}
-	return apierrors.NewInvalid(
-		operatorv1alpha1.GroupVersion.WithKind("TunnelTargetPolicy").GroupKind(),
-		name,
-		allErrs,
-	)
+	return allErrs
 }

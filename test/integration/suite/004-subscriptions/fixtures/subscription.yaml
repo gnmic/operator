@@ -5,7 +5,9 @@ metadata:
   labels:
     suite: "004"
 spec:
+{{- if ne .Mode "" }}
   mode: {{ .Mode }}
+{{- end }}
 {{- if ne .SampleInterval "" }}
   sampleInterval: {{ .SampleInterval }}
 {{- end }}
@@ -24,8 +26,18 @@ spec:
 {{- if ne .Target "" }}
   target: {{ .Target }}
 {{- end }}
-  encoding: JSON_IETF
+{{- if .Encoding }}
+  encoding: {{ .Encoding }}
+{{- end }}
+{{- with .Paths }}
   paths:
-{{- range .Paths }}
+{{- range . }}
     - {{ . }}
+{{- end }}
+{{- end }}
+{{- with .StreamSubscriptions }}
+  streamSubscriptions:
+{{- range . }}
+    - {{ . }}
+{{- end }}
 {{- end }}

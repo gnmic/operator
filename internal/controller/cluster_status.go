@@ -234,6 +234,9 @@ func readyCondition(cluster *gnmicv1alpha1.Cluster, statefulSet *appsv1.Stateful
 		cond.Status = metav1.ConditionTrue
 		cond.Reason = "ClusterReady"
 		cond.Message = fmt.Sprintf("All %d replicas are ready and configured", statefulSet.Status.ReadyReplicas)
+		if cluster.Spec.Replicas != nil && desired == 0 {
+			cond.Message = "The cluster is stopped: it is scaled to 0 replicas and collects nothing"
+		}
 	case statefulSet.Status.ReadyReplicas > 0 && outcome.applied:
 		cond.Status = metav1.ConditionTrue
 		cond.Reason = "ClusterPartiallyReady"

@@ -35,6 +35,17 @@ func StatefulSetName(cluster string) string { return Prefix + cluster }
 // the same.
 func HeadlessServiceName(cluster string) string { return StatefulSetName(cluster) }
 
+// MaxClusterNameLen is the longest name a Cluster can have and still be deployed. The
+// StatefulSet controller labels every pod with the StatefulSet's name, a dash and a
+// ten-character revision. With a tunnel, the tunnel Service leaves one character less.
+func MaxClusterNameLen(cluster *gnmicv1alpha1.Cluster) int {
+	longest := maxNameLen - len(StatefulSetName("")) - len("-0123456789")
+	if cluster.Spec.GRPCTunnel != nil {
+		longest = min(longest, maxNameLen-len(TunnelServiceName("")))
+	}
+	return longest
+}
+
 // ConfigMapName names the ConfigMap holding the gNMIc bootstrap config.
 func ConfigMapName(cluster string) string { return Prefix + cluster + "-config" }
 

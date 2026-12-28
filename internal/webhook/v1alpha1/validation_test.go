@@ -60,10 +60,10 @@ func TestValidatePipelineSpec(t *testing.T) {
 }
 
 func TestValidateTargetSpec(t *testing.T) {
-	if err := validateTargetSpec("t1", &operatorv1alpha1.TargetSpec{}); err == nil {
+	if err := validateTargetSpec(&operatorv1alpha1.TargetSpec{}); err == nil {
 		t.Fatal("expected errors")
 	}
-	if err := validateTargetSpec("t1", &operatorv1alpha1.TargetSpec{
+	if err := validateTargetSpec(&operatorv1alpha1.TargetSpec{
 		Address: "10.0.0.1:57400",
 		Profile: "default",
 	}); err != nil {
@@ -72,23 +72,23 @@ func TestValidateTargetSpec(t *testing.T) {
 }
 
 func TestValidateSubscriptionSpec(t *testing.T) {
-	if err := validateSubscriptionSpec("s1", &operatorv1alpha1.SubscriptionSpec{}); err == nil {
+	if err := validateSubscriptionSpec(&operatorv1alpha1.SubscriptionSpec{}); err == nil {
 		t.Fatal("expected paths required")
 	}
-	if err := validateSubscriptionSpec("s1", &operatorv1alpha1.SubscriptionSpec{
+	if err := validateSubscriptionSpec(&operatorv1alpha1.SubscriptionSpec{
 		Paths: []string{"/"},
 		Mode:  "STREAM/SAMPLE",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateSubscriptionSpec("s1", &operatorv1alpha1.SubscriptionSpec{
+	if err := validateSubscriptionSpec(&operatorv1alpha1.SubscriptionSpec{
 		Paths:               []string{"/"},
 		StreamSubscriptions: []string{"child"},
 		Mode:                "POLL",
 	}); err == nil {
 		t.Fatal("expected stream mode error")
 	}
-	if err := validateSubscriptionSpec("s1", &operatorv1alpha1.SubscriptionSpec{
+	if err := validateSubscriptionSpec(&operatorv1alpha1.SubscriptionSpec{
 		Paths:             []string{"/"},
 		SampleInterval:    metav1.Duration{Duration: -1},
 		HeartbeatInterval: metav1.Duration{Duration: -1},
@@ -98,13 +98,13 @@ func TestValidateSubscriptionSpec(t *testing.T) {
 }
 
 func TestValidateTargetSpec_AddressErrors(t *testing.T) {
-	if err := validateTargetSpec("t", &operatorv1alpha1.TargetSpec{
+	if err := validateTargetSpec(&operatorv1alpha1.TargetSpec{
 		Address: "not-a-hostport",
 		Profile: "p",
 	}); err == nil {
 		t.Fatal("expected host:port error")
 	}
-	if err := validateTargetSpec("t", &operatorv1alpha1.TargetSpec{
+	if err := validateTargetSpec(&operatorv1alpha1.TargetSpec{
 		Address: ":57400",
 		Profile: "p",
 	}); err == nil {
@@ -130,10 +130,10 @@ func TestValidateTargetProfileSpec(t *testing.T) {
 }
 
 func TestValidateTunnelTargetPolicySpec(t *testing.T) {
-	if err := validateTunnelTargetPolicySpec("p1", &operatorv1alpha1.TunnelTargetPolicySpec{}); err == nil {
+	if err := validateTunnelTargetPolicySpec(&operatorv1alpha1.TunnelTargetPolicySpec{}); err == nil {
 		t.Fatal("expected profile required")
 	}
-	if err := validateTunnelTargetPolicySpec("p1", &operatorv1alpha1.TunnelTargetPolicySpec{
+	if err := validateTunnelTargetPolicySpec(&operatorv1alpha1.TunnelTargetPolicySpec{
 		Profile: "default",
 	}); err != nil {
 		t.Fatal(err)
@@ -159,7 +159,9 @@ func TestClusterValidator_AllMethods(t *testing.T) {
 			},
 		},
 	}
-	if _, err := v.ValidateUpdate(context.Background(), cluster, cluster); err == nil {
+	valid := cluster.DeepCopy()
+	valid.Spec.API.GNMIPort = 9339
+	if _, err := v.ValidateUpdate(context.Background(), valid, cluster); err == nil {
 		t.Fatal("expected port conflict error")
 	}
 	if _, err := v.ValidateDelete(context.Background(), cluster); err != nil {

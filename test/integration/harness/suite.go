@@ -224,6 +224,15 @@ func (s *Suite) deployGnmiGen(configPath string, data []byte) error {
 		return err
 	}
 
+	return s.ConnectGnmiGen()
+}
+
+// ConnectGnmiGen opens the port-forward to the simulator's REST API, again if there was
+// one. A restart of the API server ends every port-forward.
+func (s *Suite) ConnectGnmiGen() error {
+	if s.forward != nil {
+		s.forward.Close()
+	}
 	fw, err := s.K8s.ForwardService(s.Ctx, map[string]string{"app": "gnmi-gen"}, 8080)
 	if err != nil {
 		return fmt.Errorf("port-forwarding gnmi-gen: %w", err)
