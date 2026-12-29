@@ -76,8 +76,7 @@ var _ = Describe("Known bugs against the API server", func() {
 		testutil.KnownBug(GinkgoTB(), writes, map[string]int{"StatefulSet": 1, "Service": 1}, map[string]int{})
 	})
 
-	// A Cluster may have any object name, but its Service needs a DNS label. The webhook
-	// lets these through (TestKnownBug_UndeployableClusterNames); they fail on every pass.
+	// The webhook refuses these names; a Cluster from an older release can still have one.
 	It("cannot deploy a Cluster whose name does not fit a Service", func() {
 		Expect(passes("dc1.edge", 3)).To(MatchError(ContainSubstring("DNS-1035")))
 		Expect(passes(strings.Repeat("a", 60), 3)).To(MatchError(ContainSubstring("no more than 63 characters")))

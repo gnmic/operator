@@ -21,10 +21,12 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 
+	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 	"github.com/gnmic/operator/test/integration/harness"
 )
 
@@ -396,6 +398,64 @@ func TestCluster010_UnstartableClusterHasStatus(t *testing.T) {
 	})
 	harness.WaitClusterCondition(t, s.K8s, name, harness.CondReady, metav1.ConditionFalse, harness.Short)
 	harness.WaitClusterCondition(t, s.K8s, name, harness.CondConfigApplied, metav1.ConditionFalse, harness.Short)
+}
+
+// TestCluster011_ScaledToZero: a stopped cluster says so, can still be changed, comes back,
+// and can be deleted while stopped.
+func TestCluster011_ScaledToZero(t *testing.T) {
+	const name = "stopped"
+	newCluster(t, name, 1, defaultRestPort, 0)
+	s.K8s.WaitReadyPods(t, name, 1, harness.Long)
+
+	stop := func() {
+		t.Helper()
+		s.K8s.Scale(t, name, 0)
+		harness.Wait(t, harness.Medium, "status to say the cluster is stopped", func() (bool, string) {
+			cond := meta.FindStatusCondition(s.K8s.Cluster(t, name).Status.Conditions, harness.CondReady)
+			return cond != nil && strings.Contains(cond.Message, "stopped"), fmt.Sprintf("%+v", cond)
+		})
+	}
+	stop()
+	s.K8s.Patch(t, s.K8s.Cluster(t, name), `{"metadata":{"labels":{"edited":"yes"}},"spec":{"env":[{"name":"A","value":"b"}]}}`)
+	s.K8s.Scale(t, name, 1)
+	s.K8s.WaitReadyPods(t, name, 1, harness.Long)
+	harness.WaitClusterReady(t, s.K8s, name)
+
+	stop()
+	s.K8s.Delete(t, s.K8s.Cluster(t, name))
+	s.K8s.WaitAbsent(t, name, &gnmicv1alpha1.Cluster{})
+}
+
+// TestCluster012_UndeployableClustersAreRefused checks the webhook against the limits of
+// the API server: the longest accepted name deploys, and what is refused never could.
+func TestCluster012_UndeployableClustersAreRefused(t *testing.T) {
+	cluster := func(name string, tunnel int32) *gnmicv1alpha1.Cluster {
+		return &gnmicv1alpha1.Cluster{
+			TypeMeta:   metav1.TypeMeta{APIVersion: gnmicv1alpha1.GroupVersion.String(), Kind: "Cluster"},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.Namespace},
+			Spec: gnmicv1alpha1.ClusterSpec{
+				Image: harness.GnmicImage(),
+				API:   &gnmicv1alpha1.APIConfig{RestPort: defaultRestPort},
+				GRPCTunnel: &gnmicv1alpha1.GRPCTunnelConfig{
+					Port: tunnel, Service: &gnmicv1alpha1.ServiceConfig{Type: corev1.ServiceTypeClusterIP},
+				},
+			},
+		}
+	}
+	for what, c := range map[string]*gnmicv1alpha1.Cluster{
+		"dot in the name": cluster("dc1.edge", 57401),
+		"name too long":   cluster(strings.Repeat("a", 46), 57401),
+		"port clash":      cluster("clash", defaultRestPort),
+	} {
+		if err := s.K8s.Client.Create(s.Ctx, c); !apierrors.IsInvalid(err) {
+			t.Errorf("%s: err = %v, want it refused", what, err)
+		}
+	}
+	longest := strings.Repeat("a", 45)
+	s.K8s.Apply(t, cluster(longest, 57401))
+	s.K8s.WaitReadyPods(t, longest, 1, harness.Long)
+	harness.WaitClusterReady(t, s.K8s, longest)
+	s.K8s.WaitExists(t, harness.TunnelServiceName(longest), &corev1.Service{})
 }
 
 // --- helpers -------------------------------------------------------------

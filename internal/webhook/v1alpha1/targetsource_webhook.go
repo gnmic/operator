@@ -19,12 +19,12 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -88,13 +88,17 @@ func (v *TargetSourceCustomValidator) ValidateCreate(ctx context.Context, ts *op
 	targetsourcelog.Info("Validation for TargetSource upon creation", "name", ts.GetName())
 	warnings := unwatchedNamespaceWarning("TargetSource", ts.GetNamespace())
 	warnings = append(warnings, v.referenceWarnings(ctx, ts)...)
-	return warnings, invalidTargetSource(ts, validateTargetSourceSpec(&ts.Spec))
+	return warnings, checkCreate("TargetSource", ts, validateTargetSource)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type TargetSource.
-func (v *TargetSourceCustomValidator) ValidateUpdate(ctx context.Context, _ *operatorv1alpha1.TargetSource, ts *operatorv1alpha1.TargetSource) (admission.Warnings, error) {
+func (v *TargetSourceCustomValidator) ValidateUpdate(ctx context.Context, old *operatorv1alpha1.TargetSource, ts *operatorv1alpha1.TargetSource) (admission.Warnings, error) {
 	targetsourcelog.Info("Validation for TargetSource upon update", "name", ts.GetName())
-	return v.referenceWarnings(ctx, ts), invalidTargetSource(ts, validateTargetSourceSpec(&ts.Spec))
+	if ts.DeletionTimestamp != nil {
+		return nil, nil
+	}
+	warnings, err := checkUpdate("TargetSource", old, ts, validateTargetSource)
+	return append(warnings, v.referenceWarnings(ctx, ts)...), err
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type TargetSource.
@@ -102,11 +106,8 @@ func (v *TargetSourceCustomValidator) ValidateDelete(_ context.Context, _ *opera
 	return nil, nil
 }
 
-func invalidTargetSource(ts *operatorv1alpha1.TargetSource, errs field.ErrorList) error {
-	if len(errs) == 0 {
-		return nil
-	}
-	return apierrors.NewInvalid(schema.GroupKind{Group: operatorv1alpha1.GroupVersion.Group, Kind: "TargetSource"}, ts.GetName(), errs)
+func validateTargetSource(ts *operatorv1alpha1.TargetSource) field.ErrorList {
+	return validateTargetSourceSpec(&ts.Spec)
 }
 
 const (
@@ -156,6 +157,7 @@ func validateSource(src *operatorv1alpha1.SourceSpec, path *field.Path) field.Er
 		for t := range set {
 			types = append(types, string(t))
 		}
+		slices.Sort(types) // checkUpdate compares messages
 		return append(errs, field.NotSupported(path.Child("type"), string(src.Type), types))
 	}
 	for t, present := range set {

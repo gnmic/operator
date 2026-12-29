@@ -20,7 +20,6 @@ import (
 	"context"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -90,33 +89,21 @@ func (v *TargetProfileCustomValidator) ValidateCreate(_ context.Context, targetp
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type TargetProfile.
-func (v *TargetProfileCustomValidator) ValidateUpdate(_ context.Context, _ *operatorv1alpha1.TargetProfile, targetprofile *operatorv1alpha1.TargetProfile) (admission.Warnings, error) {
+func (v *TargetProfileCustomValidator) ValidateUpdate(_ context.Context, old *operatorv1alpha1.TargetProfile, targetprofile *operatorv1alpha1.TargetProfile) (admission.Warnings, error) {
 	targetprofilelog.Info("Validation for TargetProfile upon update", "name", targetprofile.GetName())
 
-	errs := validateTargetProfileSpec(&targetprofile.Spec)
-	if len(errs) > 0 {
-		return nil, apierrors.NewInvalid(
-			operatorv1alpha1.GroupVersion.WithKind("TargetProfile").GroupKind(),
-			targetprofile.GetName(),
-			errs,
-		)
-	}
-	return nil, nil
+	return checkUpdate("TargetProfile", old, targetprofile, validateTargetProfile)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type TargetProfile.
-func (v *TargetProfileCustomValidator) ValidateDelete(ctx context.Context, targetprofile *operatorv1alpha1.TargetProfile) (admission.Warnings, error) {
+func (v *TargetProfileCustomValidator) ValidateDelete(_ context.Context, targetprofile *operatorv1alpha1.TargetProfile) (admission.Warnings, error) {
 	targetprofilelog.Info("Validation for TargetProfile upon deletion", "name", targetprofile.GetName())
 
-	errs := validateTargetProfileSpec(&targetprofile.Spec)
-	if len(errs) > 0 {
-		return nil, apierrors.NewInvalid(
-			operatorv1alpha1.GroupVersion.WithKind("TargetProfile").GroupKind(),
-			targetprofile.GetName(),
-			errs,
-		)
-	}
 	return nil, nil
+}
+
+func validateTargetProfile(targetprofile *operatorv1alpha1.TargetProfile) field.ErrorList {
+	return validateTargetProfileSpec(&targetprofile.Spec)
 }
 
 func validateTargetProfileSpec(spec *operatorv1alpha1.TargetProfileSpec) field.ErrorList {

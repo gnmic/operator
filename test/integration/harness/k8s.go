@@ -16,6 +16,7 @@ import (
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -261,6 +262,16 @@ func (k *K8s) Patch(t *testing.T, obj client.Object, patch string) {
 }
 
 // --- typed getters -------------------------------------------------------
+
+// Scale sets a Cluster's replicas the way kubectl scale and an autoscaler do, through the
+// scale subresource, which the admission webhook does not see.
+func (k *K8s) Scale(t *testing.T, cluster string, replicas int32) {
+	t.Helper()
+	scale := &autoscalingv1.Scale{Spec: autoscalingv1.ScaleSpec{Replicas: replicas}}
+	if err := k.Client.SubResource("scale").Update(k.Ctx, k.Cluster(t, cluster), client.WithSubResourceBody(scale)); err != nil {
+		t.Fatalf("scaling %s to %d: %v", cluster, replicas, err)
+	}
+}
 
 func (k *K8s) get(t *testing.T, name string, obj client.Object) {
 	t.Helper()

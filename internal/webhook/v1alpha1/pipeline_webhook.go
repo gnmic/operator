@@ -19,7 +19,6 @@ package v1alpha1
 import (
 	"context"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -81,14 +80,14 @@ var _ admission.Validator[*operatorv1alpha1.Pipeline] = &PipelineCustomValidator
 func (v *PipelineCustomValidator) ValidateCreate(_ context.Context, pipeline *operatorv1alpha1.Pipeline) (admission.Warnings, error) {
 	pipelinelog.Info("Validation for Pipeline upon creation", "name", pipeline.GetName())
 
-	return unwatchedNamespaceWarning("Pipeline", pipeline.GetNamespace()), validatePipelineSpec(&pipeline.Spec)
+	return unwatchedNamespaceWarning("Pipeline", pipeline.GetNamespace()), checkCreate("Pipeline", pipeline, validatePipeline)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type Pipeline.
-func (v *PipelineCustomValidator) ValidateUpdate(_ context.Context, _ *operatorv1alpha1.Pipeline, pipeline *operatorv1alpha1.Pipeline) (admission.Warnings, error) {
+func (v *PipelineCustomValidator) ValidateUpdate(_ context.Context, old *operatorv1alpha1.Pipeline, pipeline *operatorv1alpha1.Pipeline) (admission.Warnings, error) {
 	pipelinelog.Info("Validation for Pipeline upon update", "name", pipeline.GetName())
 
-	return nil, validatePipelineSpec(&pipeline.Spec)
+	return checkUpdate("Pipeline", old, pipeline, validatePipeline)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type Pipeline.
@@ -98,8 +97,12 @@ func (v *PipelineCustomValidator) ValidateDelete(_ context.Context, pipeline *op
 	return nil, nil
 }
 
+func validatePipeline(pipeline *operatorv1alpha1.Pipeline) field.ErrorList {
+	return validatePipelineSpec(&pipeline.Spec)
+}
+
 // validatePipelineSpec validates the PipelineSpec fields.
-func validatePipelineSpec(spec *operatorv1alpha1.PipelineSpec) error {
+func validatePipelineSpec(spec *operatorv1alpha1.PipelineSpec) field.ErrorList {
 	var allErrs field.ErrorList
 	specPath := field.NewPath("spec")
 
@@ -143,12 +146,5 @@ func validatePipelineSpec(spec *operatorv1alpha1.PipelineSpec) error {
 		))
 	}
 
-	if len(allErrs) == 0 {
-		return nil
-	}
-	return apierrors.NewInvalid(
-		operatorv1alpha1.GroupVersion.WithKind("Pipeline").GroupKind(),
-		"",
-		allErrs,
-	)
+	return allErrs
 }

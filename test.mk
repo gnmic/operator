@@ -321,8 +321,8 @@ integration-suites: ## List the available integration suites
 # CI entrypoint: create the gnmic-it cluster, run every suite, always tear down.
 # Suites share no cluster with run-integration-tests, so the two jobs can run
 # in parallel. Serialize suites (-p 1) so namespace teardown cannot race.
-# 013-scale and 014-upgrade are skipped unless RUN_SCALE=1 / RUN_UPGRADE=1 (their TestMain
-# exits immediately).
+# 013-scale, 014-upgrade and 015-chaos are skipped unless RUN_SCALE=1 / RUN_UPGRADE=1 /
+# RUN_CHAOS=1 (their TestMain exits immediately).
 .PHONY: run-integration-tests-v2
 run-integration-tests-v2: ## Bring up the gnmi-gen suite env, run all suites, tear down
 	$(MAKE) integration-env-up
@@ -354,6 +354,43 @@ upgrade-test:
 	RUN_UPGRADE=1 IT_CONTEXT=$(IT_CONTEXT) \
 	UPGRADE_FROM=$(UPGRADE_FROM) UPGRADE_FROM_CHART=$(UPGRADE_FROM_CHART) UPGRADE_TO_IMAGE=$(IT_OPERATOR_IMG) \
 	go test -tags=integration -count=1 -timeout $(IT_TIMEOUT) -v ./$(IT_SUITE_DIR)/014-upgrade/...
+
+# The chaos suite kills the operator and the API server, so it has a cluster of its own.
+# Override e.g. CHAOS_ROUNDS=40, or CHAOS_SEED=... to repeat the faults of an earlier run.
+CHAOS_CLUSTER_NAME ?= gnmic-chaos
+CHAOS_ROUNDS       ?= 12
+# The pinned GNMIC_IMAGE never retries a device that was down when the collector started;
+# gNMIc does since 0.49.1.
+CHAOS_GNMIC_IMAGE  ?= ghcr.io/openconfig/gnmic:0.49.1
+CHAOS_SEED         ?=
+.PHONY: run-chaos-tests
+run-chaos-tests: ## Break a running cluster in random ways and check that it recovers
+	$(MAKE) integration-env-up IT_CLUSTER_NAME=$(CHAOS_CLUSTER_NAME)
+	@status=0; \
+	$(MAKE) chaos-test IT_CLUSTER_NAME=$(CHAOS_CLUSTER_NAME) || status=$$?; \
+	$(MAKE) integration-env-down IT_CLUSTER_NAME=$(CHAOS_CLUSTER_NAME); \
+	exit $$status
+
+.PHONY: chaos-test
+chaos-test:
+	@docker image inspect $(CHAOS_GNMIC_IMAGE) >/dev/null 2>&1 || docker pull $(CHAOS_GNMIC_IMAGE)
+	kind load docker-image $(CHAOS_GNMIC_IMAGE) --name $(IT_CLUSTER_NAME)
+	RUN_CHAOS=1 GNMIC_IMAGE=$(CHAOS_GNMIC_IMAGE) IT_CONTEXT=$(IT_CONTEXT) CHAOS_NODE=$(IT_CLUSTER_NAME)-control-plane \
+	CHAOS_ROUNDS=$(CHAOS_ROUNDS) CHAOS_SEED=$(CHAOS_SEED) \
+	go test -tags=integration -count=1 -timeout 60m -v ./$(IT_SUITE_DIR)/015-chaos/...
+
+# Fuzz each target for FUZZTIME. Without this they only run their seeds, as part of make test.
+# A failing input is written to testdata/fuzz of the package; commit it with the fix.
+FUZZTIME     ?= 60s
+FUZZ_WORKERS ?= 4
+.PHONY: fuzz
+fuzz: ## Fuzz admission, the plan builder, discovery and naming
+	@set -e; for pkg in $$(grep -rl '^func Fuzz' --include='*_test.go' internal | xargs -n1 dirname | sort -u); do \
+		for name in $$(grep -rhoE '^func Fuzz[A-Za-z]+' $$pkg/*_test.go | sed 's/^func //'); do \
+			echo "== $$pkg $$name"; \
+			go test -run '^$$' -fuzz "^$$name\$$" -fuzztime $(FUZZTIME) -parallel $(FUZZ_WORKERS) ./$$pkg; \
+		done; \
+	done
 
 # Nightly / local-only fleet suite. Not wired into CI.
 # Override e.g. SCALE_TARGETS=50 SCALE_REPLICAS=2 SCALE_CPU_LIMIT=1 make integration-test-scale

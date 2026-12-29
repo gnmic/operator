@@ -43,6 +43,8 @@ const (
 	plain   = "plain"
 	secured = "secured"
 	clash   = "clash"
+	dotted  = "dotted.name"
+	stopped = "stopped"
 	release = "gnmic-operator"
 )
 
@@ -71,6 +73,7 @@ func TestMain(m *testing.M) {
 		Baseline: []string{"fixtures/baseline.yaml"},
 		BaselineVars: map[string]any{
 			"Clusters": []string{plain, secured},
+			"Idle":     []string{dotted, stopped},
 			"Fleets": []map[string]any{
 				{"Target": "leaf1", "Cluster": plain, "Port": 57400},
 				{"Target": "leaf2", "Cluster": plain, "Port": 57401},
@@ -260,6 +263,8 @@ func TestUpgrade001_OldReleaseCollects(t *testing.T) {
 	})
 	waitCollecting(t, plain)
 	waitCollecting(t, secured)
+	s.K8s.WaitReadyPods(t, stopped, 1, harness.Long)
+	s.K8s.Scale(t, stopped, 0)
 	s.K8s.WaitExists(t, harness.PromServiceName(plain, plain, "prom"), &corev1.Service{})
 	before = observe(t)
 	if len(before.pods) != 4 || len(before.targets) != 5 {
@@ -380,6 +385,8 @@ func TestUpgrade005_OldObjectsStayUsable(t *testing.T) {
 
 	for _, obj := range []client.Object{
 		&gnmicv1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: clash, Namespace: s.Namespace}},
+		&gnmicv1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: dotted, Namespace: s.Namespace}},
+		&gnmicv1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: stopped, Namespace: s.Namespace}},
 		&gnmicv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "inverted-history", Namespace: s.Namespace}},
 	} {
 		if err := s.K8s.Client.Delete(s.Ctx, obj); err != nil {

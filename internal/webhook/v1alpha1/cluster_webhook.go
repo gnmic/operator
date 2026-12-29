@@ -18,16 +18,18 @@ package v1alpha1
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	certmanager "github.com/cert-manager/cert-manager/pkg/apis/certmanager"
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	operatorv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
+	"github.com/gnmic/operator/internal/naming"
 )
 
 // nolint:unused
@@ -83,14 +85,14 @@ var _ admission.Validator[*operatorv1alpha1.Cluster] = &ClusterCustomValidator{}
 func (v *ClusterCustomValidator) ValidateCreate(_ context.Context, cluster *operatorv1alpha1.Cluster) (admission.Warnings, error) {
 	clusterlog.Info("Validation for Cluster upon creation", "name", cluster.GetName())
 
-	return unwatchedNamespaceWarning("Cluster", cluster.GetNamespace()), validateClusterSpec(&cluster.Spec)
+	return unwatchedNamespaceWarning("Cluster", cluster.GetNamespace()), checkCreate("Cluster", cluster, validateCluster)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type Cluster.
-func (v *ClusterCustomValidator) ValidateUpdate(_ context.Context, _ *operatorv1alpha1.Cluster, cluster *operatorv1alpha1.Cluster) (admission.Warnings, error) {
+func (v *ClusterCustomValidator) ValidateUpdate(_ context.Context, old *operatorv1alpha1.Cluster, cluster *operatorv1alpha1.Cluster) (admission.Warnings, error) {
 	clusterlog.Info("Validation for Cluster upon update", "name", cluster.GetName())
 
-	return nil, validateClusterSpec(&cluster.Spec)
+	return checkUpdate("Cluster", old, cluster, validateCluster)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type Cluster.
@@ -139,8 +141,28 @@ func validateAPIIssuer(tls *operatorv1alpha1.ClusterTLSConfig, fldPath *field.Pa
 	return errs
 }
 
+func validateCluster(cluster *operatorv1alpha1.Cluster) field.ErrorList {
+	return append(validateClusterName(cluster), validateClusterSpec(&cluster.Spec)...)
+}
+
+// validateClusterName refuses names that no pod or Service can be named after. Existing
+// Clusters are not affected: a name never changes, so an update adds no such problem.
+func validateClusterName(cluster *operatorv1alpha1.Cluster) field.ErrorList {
+	var errs field.ErrorList
+	path := field.NewPath("metadata", "name")
+	if strings.Contains(cluster.Name, ".") {
+		errs = append(errs, field.Invalid(path, cluster.Name,
+			"must not contain a dot: the cluster's Services are named after it"))
+	}
+	if longest := naming.MaxClusterNameLen(cluster); len(cluster.Name) > longest {
+		errs = append(errs, field.Invalid(path, cluster.Name, fmt.Sprintf(
+			"must be no more than %d characters: the cluster's pods and Services are named after it", longest)))
+	}
+	return errs
+}
+
 // validateClusterSpec validates the ClusterSpec fields.
-func validateClusterSpec(spec *operatorv1alpha1.ClusterSpec) error {
+func validateClusterSpec(spec *operatorv1alpha1.ClusterSpec) field.ErrorList {
 	var allErrs field.ErrorList
 	specPath := field.NewPath("spec")
 
@@ -209,15 +231,24 @@ func validateClusterSpec(spec *operatorv1alpha1.ClusterSpec) error {
 			))
 		}
 
+		// every listener of a pod needs a port of its own
+		if spec.GRPCTunnel.Port == naming.RestPort(&operatorv1alpha1.Cluster{Spec: *spec}) {
+			allErrs = append(allErrs, field.Invalid(
+				tunnelPath.Child("port"),
+				spec.GRPCTunnel.Port,
+				"port must not be the same as the REST port",
+			))
+		}
+		if spec.API != nil && spec.API.GNMIPort != 0 && spec.GRPCTunnel.Port == spec.API.GNMIPort {
+			allErrs = append(allErrs, field.Invalid(
+				tunnelPath.Child("port"),
+				spec.GRPCTunnel.Port,
+				"port must not be the same as gnmiPort",
+			))
+		}
+
 		allErrs = append(allErrs, validateClusterTLS(spec.GRPCTunnel.TLS, tunnelPath.Child("tls"))...)
 	}
 
-	if len(allErrs) == 0 {
-		return nil
-	}
-	return apierrors.NewInvalid(
-		operatorv1alpha1.GroupVersion.WithKind("Cluster").GroupKind(),
-		"",
-		allErrs,
-	)
+	return allErrs
 }

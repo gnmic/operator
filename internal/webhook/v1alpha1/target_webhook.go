@@ -21,7 +21,6 @@ import (
 	"net"
 	"strconv"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -83,14 +82,14 @@ var _ admission.Validator[*operatorv1alpha1.Target] = &TargetCustomValidator{}
 func (v *TargetCustomValidator) ValidateCreate(_ context.Context, target *operatorv1alpha1.Target) (admission.Warnings, error) {
 	targetlog.Info("Validation for Target upon creation", "name", target.GetName())
 
-	return nil, validateTargetSpec(target.GetName(), &target.Spec)
+	return nil, checkCreate("Target", target, validateTarget)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type Target.
-func (v *TargetCustomValidator) ValidateUpdate(_ context.Context, _ *operatorv1alpha1.Target, target *operatorv1alpha1.Target) (admission.Warnings, error) {
+func (v *TargetCustomValidator) ValidateUpdate(_ context.Context, old *operatorv1alpha1.Target, target *operatorv1alpha1.Target) (admission.Warnings, error) {
 	targetlog.Info("Validation for Target upon update", "name", target.GetName())
 
-	return nil, validateTargetSpec(target.GetName(), &target.Spec)
+	return checkUpdate("Target", old, target, validateTarget)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type Target.
@@ -100,8 +99,12 @@ func (v *TargetCustomValidator) ValidateDelete(_ context.Context, target *operat
 	return nil, nil
 }
 
+func validateTarget(target *operatorv1alpha1.Target) field.ErrorList {
+	return validateTargetSpec(&target.Spec)
+}
+
 // validateTargetSpec validates the TargetSpec fields.
-func validateTargetSpec(name string, spec *operatorv1alpha1.TargetSpec) error {
+func validateTargetSpec(spec *operatorv1alpha1.TargetSpec) field.ErrorList {
 	var allErrs field.ErrorList
 	specPath := field.NewPath("spec")
 
@@ -147,12 +150,5 @@ func validateTargetSpec(name string, spec *operatorv1alpha1.TargetSpec) error {
 		))
 	}
 
-	if len(allErrs) == 0 {
-		return nil
-	}
-	return apierrors.NewInvalid(
-		operatorv1alpha1.GroupVersion.WithKind("Target").GroupKind(),
-		name,
-		allErrs,
-	)
+	return allErrs
 }

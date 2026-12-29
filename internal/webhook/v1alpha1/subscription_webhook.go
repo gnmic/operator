@@ -20,7 +20,6 @@ import (
 	"context"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -82,14 +81,14 @@ var _ admission.Validator[*operatorv1alpha1.Subscription] = &SubscriptionCustomV
 func (v *SubscriptionCustomValidator) ValidateCreate(_ context.Context, subscription *operatorv1alpha1.Subscription) (admission.Warnings, error) {
 	subscriptionlog.Info("Validation for Subscription upon creation", "name", subscription.GetName())
 
-	return nil, validateSubscriptionSpec(subscription.GetName(), &subscription.Spec)
+	return nil, checkCreate("Subscription", subscription, validateSubscription)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type Subscription.
-func (v *SubscriptionCustomValidator) ValidateUpdate(_ context.Context, _ *operatorv1alpha1.Subscription, subscription *operatorv1alpha1.Subscription) (admission.Warnings, error) {
+func (v *SubscriptionCustomValidator) ValidateUpdate(_ context.Context, old *operatorv1alpha1.Subscription, subscription *operatorv1alpha1.Subscription) (admission.Warnings, error) {
 	subscriptionlog.Info("Validation for Subscription upon update", "name", subscription.GetName())
 
-	return nil, validateSubscriptionSpec(subscription.GetName(), &subscription.Spec)
+	return checkUpdate("Subscription", old, subscription, validateSubscription)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type Subscription.
@@ -99,8 +98,12 @@ func (v *SubscriptionCustomValidator) ValidateDelete(_ context.Context, subscrip
 	return nil, nil
 }
 
+func validateSubscription(subscription *operatorv1alpha1.Subscription) field.ErrorList {
+	return validateSubscriptionSpec(&subscription.Spec)
+}
+
 // validateSubscriptionSpec validates the SubscriptionSpec fields.
-func validateSubscriptionSpec(name string, spec *operatorv1alpha1.SubscriptionSpec) error {
+func validateSubscriptionSpec(spec *operatorv1alpha1.SubscriptionSpec) field.ErrorList {
 	var allErrs field.ErrorList
 	specPath := field.NewPath("spec")
 
@@ -112,8 +115,9 @@ func validateSubscriptionSpec(name string, spec *operatorv1alpha1.SubscriptionSp
 		))
 	}
 
-	// when streamSubscriptions are set, the mode must be a STREAM mode.
-	if len(spec.StreamSubscriptions) > 0 && !strings.HasPrefix(spec.Mode, "STREAM") {
+	// when streamSubscriptions are set, the mode must be a STREAM mode, which is also the
+	// collector's default.
+	if len(spec.StreamSubscriptions) > 0 && spec.Mode != "" && !strings.HasPrefix(spec.Mode, "STREAM") {
 		allErrs = append(allErrs, field.Invalid(
 			specPath.Child("mode"),
 			spec.Mode,
@@ -139,23 +143,16 @@ func validateSubscriptionSpec(name string, spec *operatorv1alpha1.SubscriptionSp
 		))
 	}
 
-	// history: start must be before end when both are set.
+	// history: start must not be after end when both are set.
 	if spec.History != nil {
-		if !spec.History.Start.IsZero() && !spec.History.End.IsZero() && spec.History.Start.Before(&spec.History.End) {
+		if !spec.History.Start.IsZero() && !spec.History.End.IsZero() && spec.History.End.Before(&spec.History.Start) {
 			allErrs = append(allErrs, field.Invalid(
 				specPath.Child("history", "start"),
 				spec.History.Start,
-				"history start must be before end",
+				"history start must not be after end",
 			))
 		}
 	}
 
-	if len(allErrs) == 0 {
-		return nil
-	}
-	return apierrors.NewInvalid(
-		operatorv1alpha1.GroupVersion.WithKind("Subscription").GroupKind(),
-		name,
-		allErrs,
-	)
+	return allErrs
 }
