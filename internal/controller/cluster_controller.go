@@ -26,6 +26,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -63,6 +64,9 @@ type ClusterReconciler struct {
 	// TLS holds the operator's own certificate and CA, kept current by file
 	// watchers so no reconcile has to read them.
 	TLS *collector.TLSMaterial
+
+	// Recorder records events on Pipelines; tests may leave it out.
+	Recorder record.EventRecorder
 }
 
 const (
@@ -103,6 +107,15 @@ const (
 	PipelineConditionTypeReady = "Ready"
 	// PipelineConditionTypeResourcesResolved indicates all resources were resolved
 	PipelineConditionTypeResourcesResolved = "ResourcesResolved"
+	// PipelineConditionTypeWarning is there while something about an applied pipeline
+	// needs attention. It does not affect Ready.
+	PipelineConditionTypeWarning = "Warning"
+	// ReasonSubscriptionProblem says that a subscription, or a member of its group, is
+	// left out because gNMIc cannot use it.
+	ReasonSubscriptionProblem = "SubscriptionProblem"
+	// ReasonIncompleteUnsupported says that the next release treats this incomplete
+	// pipeline differently.
+	ReasonIncompleteUnsupported = "IncompletePipelineUnsupported"
 
 	// ReasonUnresolvedReferences is set on both Pipeline conditions when one or more
 	// *Refs entries name a resource that does not exist. The pipeline is left out of

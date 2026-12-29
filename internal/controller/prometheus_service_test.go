@@ -80,7 +80,7 @@ func TestPrometheusServicePortMatchesCollectorListen(t *testing.T) {
 					Spec:       gnmicv1alpha1.TargetSpec{Address: "10.0.0.1:57400", Profile: "prof"},
 				},
 				&gnmicv1alpha1.TargetProfile{ObjectMeta: metav1.ObjectMeta{Name: "prof", Namespace: "default"}},
-				&gnmicv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "default"}},
+				&gnmicv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "default"}, Spec: gnmicv1alpha1.SubscriptionSpec{Paths: []string{"/"}}},
 				promOutput("o1", tt.rawConfig),
 			)
 
@@ -145,7 +145,7 @@ func TestPrometheusServicePathAnnotation(t *testing.T) {
 				Spec:       gnmicv1alpha1.TargetSpec{Address: "10.0.0.1:57400", Profile: "prof"},
 			},
 			&gnmicv1alpha1.TargetProfile{ObjectMeta: metav1.ObjectMeta{Name: "prof", Namespace: "default"}},
-			&gnmicv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "default"}},
+			&gnmicv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "default"}, Spec: gnmicv1alpha1.SubscriptionSpec{Paths: []string{"/"}}},
 			promOutput("o1", raw),
 		)
 

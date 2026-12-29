@@ -96,15 +96,19 @@ names gNMIc uses. Treat the name as part of the data plane.
 
 ## Pruning and its guards
 
-A managed `Target` whose device is no longer returned is deleted, unless one of three
+A managed `Target` whose device is no longer returned is deleted, unless one of these
 guards holds. None of them is permanent: each clears as soon as the source returns a
 complete, non-empty, plausible answer, and the run keeps its normal interval.
 
 | Guard | When | Effect |
 |-------|------|--------|
 | `Truncated` | The source could not be read completely, for example a paginated API hit `maxPages`. | Nothing is deleted. `Ready=False`. |
+| `UnnamedDevice` | The source lists a device whose name is missing or cannot be read, so it may be any of the existing ones. | Nothing is deleted. `Ready=False`. Fix the name, or leave the item out with `mapping.items`. |
 | `EmptySource` | The source returned zero devices and `prune.allowEmptySource` is false. | Nothing is deleted. `Ready=False`. An empty answer is far more often a broken query or an expired token than a decommissioned network. |
 | `PruneGuard` | This run would delete more than `prune.maxDeleteRatio` percent of the managed set. | Creates and updates still apply; deletions are skipped. `Ready=False`. Fix the source, or raise the ratio deliberately. |
+
+A device that is still listed, but with a value that cannot be used, keeps the `Target` it
+has, unchanged. It is counted in `status.invalid`.
 
 ## Ownership and deletion
 
@@ -142,7 +146,7 @@ inventory   HTTP   142       True    2m          3d
 
 | Type | True means | Reasons |
 |------|------------|---------|
-| `Ready` | The last run succeeded and the managed set matches the source. | `Succeeded`; when false: `FetchFailed`, `ApplyFailed`, `PartialFailure`, `EmptySource`, `Truncated`, `PruneGuard`, `InvalidSpec`, `SecretNotFound`, `ConfigMapNotFound`, `CapacityExceeded`, `Suspended` |
+| `Ready` | The last run succeeded and the managed set matches the source. | `Succeeded`; when false: `FetchFailed`, `ApplyFailed`, `PartialFailure`, `EmptySource`, `Truncated`, `UnnamedDevice`, `PruneGuard`, `InvalidSpec`, `SecretNotFound`, `ConfigMapNotFound`, `CapacityExceeded`, `Suspended` |
 | `Reconciling` | A retry is scheduled or the last run applied only part of what it wanted. | `RetryScheduled`, `PartialFailure` |
 | `Stalled` | Retrying without a change will never succeed: an expression does not compile, or a referenced Secret or ConfigMap does not exist. Only present while true. | `InvalidSpec`, `SecretNotFound`, `ConfigMapNotFound` |
 | `Conflicted` | At least one wanted name is owned by something else. Only present while true. | `NameConflict` |

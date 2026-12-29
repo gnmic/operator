@@ -176,32 +176,32 @@ func TestDiff(t *testing.T) {
 
 func TestPruneGuard(t *testing.T) {
 	spec := gnmicv1alpha1.PruneSpec{MaxDeleteRatio: ptr.To(int32(50))}
-	if d := PruneGuard(spec, false, 10, 10, 0); !d.Allowed {
+	if d := PruneGuard(spec, false, 0, 10, 10, 0); !d.Allowed {
 		t.Error("no deletions is always allowed")
 	}
-	if d := PruneGuard(spec, true, 10, 10, 1); d.Allowed || d.Reason != "Truncated" {
+	if d := PruneGuard(spec, true, 0, 10, 10, 1); d.Allowed || d.Reason != "Truncated" {
 		t.Errorf("truncated: %+v", d)
 	}
-	if d := PruneGuard(spec, false, 0, 10, 10); d.Allowed || d.Reason != "EmptySource" {
+	if d := PruneGuard(spec, false, 0, 0, 10, 10); d.Allowed || d.Reason != "EmptySource" {
 		t.Errorf("empty: %+v", d)
 	}
 	allowEmpty := gnmicv1alpha1.PruneSpec{MaxDeleteRatio: ptr.To(int32(100)), AllowEmptySource: true}
-	if d := PruneGuard(allowEmpty, false, 0, 10, 10); !d.Allowed {
+	if d := PruneGuard(allowEmpty, false, 0, 0, 10, 10); !d.Allowed {
 		t.Errorf("empty allowed: %+v", d)
 	}
-	if d := PruneGuard(spec, false, 5, 10, 5); !d.Allowed {
+	if d := PruneGuard(spec, false, 0, 5, 10, 5); !d.Allowed {
 		t.Errorf("exactly at the ratio is allowed: %+v", d)
 	}
-	if d := PruneGuard(spec, false, 4, 10, 6); d.Allowed || d.Reason != "PruneGuard" {
+	if d := PruneGuard(spec, false, 0, 4, 10, 6); d.Allowed || d.Reason != "PruneGuard" {
 		t.Errorf("over the ratio: %+v", d)
 	}
-	if d := PruneGuard(gnmicv1alpha1.PruneSpec{MaxDeleteRatio: ptr.To(int32(100))}, false, 1, 10, 9); !d.Allowed {
+	if d := PruneGuard(gnmicv1alpha1.PruneSpec{MaxDeleteRatio: ptr.To(int32(100))}, false, 0, 1, 10, 9); !d.Allowed {
 		t.Errorf("100%% disables the guard: %+v", d)
 	}
-	if d := PruneGuard(gnmicv1alpha1.PruneSpec{MaxDeleteRatio: ptr.To(int32(0))}, false, 9, 10, 1); d.Allowed {
+	if d := PruneGuard(gnmicv1alpha1.PruneSpec{MaxDeleteRatio: ptr.To(int32(0))}, false, 0, 9, 10, 1); d.Allowed {
 		t.Errorf("0%% holds every deletion: %+v", d)
 	}
-	if d := PruneGuard(gnmicv1alpha1.PruneSpec{}, false, 5, 10, 5); !d.Allowed {
+	if d := PruneGuard(gnmicv1alpha1.PruneSpec{}, false, 0, 5, 10, 5); !d.Allowed {
 		t.Errorf("nil ratio defaults to 50: %+v", d)
 	}
 }
@@ -259,5 +259,28 @@ func TestReferencedObjects(t *testing.T) {
 	cmSpec := &gnmicv1alpha1.TargetSourceSpec{Source: gnmicv1alpha1.SourceSpec{Type: gnmicv1alpha1.SourceTypeConfigMap, ConfigMap: &gnmicv1alpha1.ObjectSource{Name: "inv"}}}
 	if cms := ReferencedConfigMaps(cmSpec); strings.Join(cms, ",") != "inv" {
 		t.Errorf("configmap source = %v", cms)
+	}
+}
+
+// Which failures leave the device's name unknown decides whether anything may be deleted.
+func TestKeepInvalidByName(t *testing.T) {
+	devices, failures, err := provider.Parse([]byte(`[
+		{"name": "no-address"}, {"name": "Bad Port", "address": "a", "port": "x"}, {"name": "???", "port": -1},
+		{"address": "a"}, {"name": 7, "address": "a"}, "text"]`), nil)
+	if err != nil || len(devices) != 0 {
+		t.Fatalf("devices %v, err %v", devices, err)
+	}
+	mapped, moreFailures, err := provider.Parse([]byte(`[{"name": "mapped"}, {"address": "a"}]`),
+		&gnmicv1alpha1.MappingSpec{Name: "item.name", Address: "item.address"})
+	if err != nil || len(mapped) != 0 {
+		t.Fatalf("devices %v, err %v", mapped, err)
+	}
+	remove, unnamed := KeepInvalid("src", []string{"src-no-address", "src-bad-port", "src-mapped", "src-gone"},
+		append(failures, moreFailures...))
+	if len(remove) != 1 || remove[0] != "src-gone" || unnamed != 4 {
+		t.Errorf("remove %v, %d unnamed; want [src-gone] and 4", remove, unnamed)
+	}
+	if d := PruneGuard(gnmicv1alpha1.PruneSpec{}, false, 1, 10, 10, 1); d.Allowed || d.Reason != "UnnamedDevice" {
+		t.Errorf("decision = %+v", d)
 	}
 }

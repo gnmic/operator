@@ -617,7 +617,6 @@ func TestSub010_RapidSuccessiveEditsConverge(t *testing.T) {
 // that only groups others need not name it.
 func TestSub011_StreamSubscriptionsWithoutMode(t *testing.T) {
 	waitIdle(t)
-	// a child with a mode or encoding is refused by gNMIc: TestKnownBug_StreamSubscriptionChildren
 	applySubscription(t, "child", map[string]any{"Mode": "", "Encoding": "", "Paths": []string{pathIF}})
 	waitStreams(t, 1)
 	applySubscription(t, "group", map[string]any{
@@ -627,6 +626,45 @@ func TestSub011_StreamSubscriptionsWithoutMode(t *testing.T) {
 	waitPathOnAll(t, pathIF)
 	harness.WaitConfigApplied(t, s.K8s, cluster)
 	s.GnmiGen.ConsistentlyCollectedOnce(t, 5*time.Second, 2, allTargets...)
+}
+
+// TestSub012_GroupedSubscriptionsKeepTheirMode: a group collects its members and its own
+// paths in one stream, each with its own stream mode, though gNMIc allows the members no
+// mode, encoding or prefix. The members are still collected on their own as well.
+func TestSub012_GroupedSubscriptionsKeepTheirMode(t *testing.T) {
+	waitIdle(t)
+	applySubscription(t, "sampled", map[string]any{"Prefix": "/interface", "Paths": []string{"/statistics"}, "SampleInterval": "2s"})
+	applySubscription(t, "changed", map[string]any{"Mode": "STREAM/ON_CHANGE", "SampleInterval": "", "Paths": []string{pathSys}})
+	waitStreams(t, 2)
+	applySubscription(t, "group", map[string]any{
+		"Mode": "STREAM/SAMPLE", "SampleInterval": "5s", "Paths": []string{pathCPU},
+		"StreamSubscriptions": []string{"sampled", "changed"},
+	})
+	waitStreams(t, 3)
+
+	want := map[string]string{pathCPU: "SAMPLE", pathIF: "SAMPLE", pathSys: "ON_CHANGE"}
+	for _, target := range allTargets {
+		harness.Wait(t, harness.Medium, "the group on "+target, func() (bool, string) {
+			subs, err := s.GnmiGen.Subscriptions(target)
+			if err != nil {
+				return false, err.Error()
+			}
+			for _, sub := range subs {
+				if len(sub.Entries) != len(want) {
+					continue
+				}
+				for _, entry := range sub.Entries {
+					if want[entry.Path] != entry.Mode {
+						return false, fmt.Sprintf("entries %+v", sub.Entries)
+					}
+				}
+				return true, ""
+			}
+			return false, fmt.Sprintf("no stream has %d entries: %+v", len(want), subs)
+		})
+	}
+	harness.WaitConfigApplied(t, s.K8s, cluster)
+	s.GnmiGen.ConsistentlyCollectedOnce(t, 5*time.Second, 3, allTargets...)
 }
 
 func samePathSet(a, b []string) bool {

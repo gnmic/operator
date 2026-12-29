@@ -47,7 +47,7 @@ func TestResolversReportUnresolvedRefs(t *testing.T) {
 		{
 			name:     "subscription",
 			spec:     gnmicv1alpha1.PipelineSpec{SubscriptionRefs: []string{"gone"}},
-			existing: &gnmicv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "here", Namespace: "default"}},
+			existing: &gnmicv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "here", Namespace: "default"}, Spec: gnmicv1alpha1.SubscriptionSpec{Paths: []string{"/"}}},
 			resolve: func(r *ClusterReconciler, p *gnmicv1alpha1.Pipeline) (int, []string, error) {
 				got, u, err := r.resolveSubscriptions(context.Background(), p)
 				return len(got), u, err
@@ -223,7 +223,7 @@ func TestUpdatePipelineStatusReportsUnresolved(t *testing.T) {
 	data.Subscriptions["default/p1/s1"] = gnmicv1alpha1.SubscriptionSpec{}
 
 	if err := r.updatePipelineStatus(context.Background(), pipeline, data,
-		[]string{"output/gone", "processor/also-gone"}); err != nil {
+		[]string{"output/gone", "processor/also-gone"}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -278,7 +278,7 @@ func TestUpdatePipelineStatusResolvedStaysTrue(t *testing.T) {
 	data.Subscriptions["default/p1/s1"] = gnmicv1alpha1.SubscriptionSpec{}
 	data.Outputs["default/p1/o1"] = gnmicv1alpha1.OutputSpec{}
 
-	if err := r.updatePipelineStatus(context.Background(), pipeline, data, nil); err != nil {
+	if err := r.updatePipelineStatus(context.Background(), pipeline, data, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -393,7 +393,7 @@ func TestReconcileSkipsPipelineWithUnresolvedRef(t *testing.T) {
 			Spec:       gnmicv1alpha1.TargetSpec{Address: "10.0.0.1:57400", Profile: "prof"},
 		},
 		&gnmicv1alpha1.TargetProfile{ObjectMeta: metav1.ObjectMeta{Name: "prof", Namespace: "default"}},
-		&gnmicv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "default"}},
+		&gnmicv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "default"}, Spec: gnmicv1alpha1.SubscriptionSpec{Paths: []string{"/"}}},
 	)
 
 	// Nothing from the skipped pipeline reaches the plan.
@@ -487,7 +487,7 @@ func TestReconcileSkipsOnlyTheBrokenPipeline(t *testing.T) {
 			Spec:       gnmicv1alpha1.TargetSpec{Address: "10.0.0.2:57400", Profile: "prof"},
 		},
 		&gnmicv1alpha1.TargetProfile{ObjectMeta: metav1.ObjectMeta{Name: "prof", Namespace: "default"}},
-		&gnmicv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "default"}},
+		&gnmicv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "default"}, Spec: gnmicv1alpha1.SubscriptionSpec{Paths: []string{"/"}}},
 		&gnmicv1alpha1.Output{
 			ObjectMeta: metav1.ObjectMeta{Name: "o1", Namespace: "default"},
 			Spec:       gnmicv1alpha1.OutputSpec{Type: "file"},
@@ -564,7 +564,7 @@ func TestMissingTargetProfileSkipsPipelineNotCluster(t *testing.T) {
 			Spec:       gnmicv1alpha1.TargetSpec{Address: "10.0.0.2:57400", Profile: "prof"},
 		},
 		&gnmicv1alpha1.TargetProfile{ObjectMeta: metav1.ObjectMeta{Name: "prof", Namespace: "default"}},
-		&gnmicv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "default"}},
+		&gnmicv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "default"}, Spec: gnmicv1alpha1.SubscriptionSpec{Paths: []string{"/"}}},
 		&gnmicv1alpha1.Output{
 			ObjectMeta: metav1.ObjectMeta{Name: "o1", Namespace: "default"},
 			Spec:       gnmicv1alpha1.OutputSpec{Type: "file"},

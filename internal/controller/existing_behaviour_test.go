@@ -126,7 +126,7 @@ func TestIncompleteAndTunnelPipelineStatus(t *testing.T) {
 				Spec:       gnmicv1alpha1.TargetSpec{Address: "10.0.0.1:57400", Profile: "prof"},
 			},
 			&gnmicv1alpha1.TargetProfile{ObjectMeta: metav1.ObjectMeta{Name: "prof", Namespace: "default"}},
-			&gnmicv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "default"}},
+			&gnmicv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "default"}, Spec: gnmicv1alpha1.SubscriptionSpec{Paths: []string{"/"}}},
 			&gnmicv1alpha1.Output{
 				ObjectMeta: metav1.ObjectMeta{Name: "o1", Namespace: "default"},
 				Spec:       gnmicv1alpha1.OutputSpec{Type: "file"},
@@ -461,7 +461,7 @@ func TestPrometheusServiceFollowsItsOutput(t *testing.T) {
 			Spec:       gnmicv1alpha1.TargetSpec{Address: "10.0.0.1:57400", Profile: "prof"},
 		},
 		&gnmicv1alpha1.TargetProfile{ObjectMeta: metav1.ObjectMeta{Name: "prof", Namespace: "default"}},
-		&gnmicv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "default"}},
+		&gnmicv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "default"}, Spec: gnmicv1alpha1.SubscriptionSpec{Paths: []string{"/"}}},
 	)
 	service := func() (*corev1.Service, error) {
 		t.Helper()

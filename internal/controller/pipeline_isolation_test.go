@@ -255,3 +255,28 @@ func TestPrometheusServiceForDottedAndLongNames(t *testing.T) {
 		}
 	}
 }
+
+// gNMIc refuses the config of the whole cluster over one subscription with history, so
+// only the pipeline that uses it is left out.
+func TestHistoryStopsOnlyItsPipeline(t *testing.T) {
+	pods := recordPods(t)
+	healthy, broken := isolationObjects(func(p *gnmicv1alpha1.Pipeline, _ *gnmicv1alpha1.TargetProfile, _ *gnmicv1alpha1.Output) {
+		p.Spec.SubscriptionRefs = append(p.Spec.SubscriptionRefs, "past")
+	})
+	past := &gnmicv1alpha1.Subscription{
+		ObjectMeta: metav1.ObjectMeta{Name: "past", Namespace: "default"},
+		Spec: gnmicv1alpha1.SubscriptionSpec{
+			Paths: []string{"/"}, History: &gnmicv1alpha1.SubscriptionHistoryConfig{Snapshot: metav1.Now()},
+		},
+	}
+	r := passReconciler(t, withUID, append(append(healthy, broken...), past)...)
+	if _, err := r.Reconcile(context.Background(), c1Request); err != nil {
+		t.Fatal(err)
+	}
+	if len(pods.posts) == 0 || len(pods.posts[0].plan.Targets) != 1 || pods.posts[0].plan.Targets["default/t1"] == nil {
+		t.Errorf("sent %+v, want only the healthy pipeline", pods.posts)
+	}
+	if bad := livePipeline(t, r, "bad"); !hasCondition(bad, metav1.ConditionFalse, "InvalidConfiguration", "history") {
+		t.Errorf("status = %+v", bad.Status)
+	}
+}

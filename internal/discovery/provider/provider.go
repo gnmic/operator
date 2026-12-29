@@ -31,8 +31,12 @@ type Device struct {
 // short reason. The controller counts and samples these in status so a typo
 // in a mapping is visible rather than a quietly shorter list.
 type Failure struct {
+	// Name is the device's name or, when Unnamed, what identifies it best.
 	Name   string
 	Reason string
+	// Unnamed says the device's name could not be read, so there is no telling
+	// which Target belongs to it.
+	Unnamed bool
 }
 
 // Result is what one Fetch returns.

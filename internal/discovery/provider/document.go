@@ -98,7 +98,7 @@ func extractNative(raw any) ([]Device, []Failure, error) {
 	for i, item := range items {
 		obj, ok := item.(map[string]any)
 		if !ok {
-			failures = append(failures, Failure{Name: fmt.Sprintf("#%d", i), Reason: "NotAnObject"})
+			failures = append(failures, Failure{Name: fmt.Sprintf("#%d", i), Reason: "NotAnObject", Unnamed: true})
 			continue
 		}
 		d, fail := deviceFromFields(
@@ -179,7 +179,7 @@ func extractMapped(raw any, mapping *gnmicv1alpha1.MappingSpec, cm *compiledMapp
 			if failOnError {
 				return nil, nil, fmt.Errorf("item %s is not an object", fallback)
 			}
-			failures = append(failures, Failure{Name: fallback, Reason: "NotAnObject"})
+			failures = append(failures, Failure{Name: fallback, Reason: "NotAnObject", Unnamed: true})
 			continue
 		}
 		d, fail := mapItem(obj, raw, cm, fallback)
@@ -210,27 +210,28 @@ func mapItem(obj map[string]any, self any, cm *compiledMapping, fallback string)
 	}
 	name, err := get("name", cm.name, "name")
 	if err != nil {
-		return Device{}, &Failure{Name: fallback, Reason: reasonFor(err)}
+		return Device{}, &Failure{Name: fallback, Reason: reasonFor(err), Unnamed: true}
 	}
 	// From here on the item has a name to report failures under, when it is a string.
+	unnamed := true
 	if s, ok := name.(string); ok && s != "" {
-		fallback = s
+		fallback, unnamed = s, false
 	}
 	address, err := get("address", cm.address, "address")
 	if err != nil {
-		return Device{}, &Failure{Name: fallback, Reason: reasonFor(err)}
+		return Device{}, &Failure{Name: fallback, Reason: reasonFor(err), Unnamed: unnamed}
 	}
 	port, err := get("port", cm.port, "port")
 	if err != nil {
-		return Device{}, &Failure{Name: fallback, Reason: reasonFor(err)}
+		return Device{}, &Failure{Name: fallback, Reason: reasonFor(err), Unnamed: unnamed}
 	}
 	profile, err := get("profile", cm.profile, "profile")
 	if err != nil {
-		return Device{}, &Failure{Name: fallback, Reason: reasonFor(err)}
+		return Device{}, &Failure{Name: fallback, Reason: reasonFor(err), Unnamed: unnamed}
 	}
 	labels, err := get("labels", cm.labels, "labels")
 	if err != nil {
-		return Device{}, &Failure{Name: fallback, Reason: reasonFor(err)}
+		return Device{}, &Failure{Name: fallback, Reason: reasonFor(err), Unnamed: unnamed}
 	}
 	return deviceFromFields(name, address, port, profile, labels, fallback)
 }
@@ -250,7 +251,7 @@ func deviceFromFields(name, address, port, profile, labels any, fallback string)
 	d := Device{}
 	s, ok := name.(string)
 	if !ok || s == "" {
-		return d, &Failure{Name: fallback, Reason: "MissingName"}
+		return d, &Failure{Name: fallback, Reason: "MissingName", Unnamed: true}
 	}
 	d.Name = s
 	s, ok = address.(string)

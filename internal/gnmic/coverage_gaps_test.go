@@ -140,7 +140,8 @@ func TestBuildSubscriptionConfig_Full(t *testing.T) {
 	if cfg.Encoding == nil || cfg.Qos == nil || cfg.History == nil {
 		t.Fatal("expected optional fields")
 	}
-	if len(cfg.StreamSubscriptions) != 1 || cfg.StreamSubscriptions[0] == nil {
+	// the group's own path becomes a member of it
+	if len(cfg.StreamSubscriptions) != 2 || cfg.StreamSubscriptions[1] == nil || cfg.Paths != nil {
 		t.Fatalf("expected child subscription, got %+v", cfg.StreamSubscriptions)
 	}
 

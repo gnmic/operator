@@ -24,13 +24,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
+	"github.com/gnmic/operator/internal/discovery"
 	"github.com/gnmic/operator/internal/gnmic"
 	"github.com/gnmic/operator/internal/testutil"
 )
 
-// The end of the missed Link header: devices the source still lists lose their Targets,
-// and the TargetSource reports success.
-func TestKnownBug_MissedPageDeletesLiveTargets(t *testing.T) {
+// A page the operator misses would delete the Targets of the devices on it. When the next
+// page is announced but cannot be found, nothing is deleted.
+func TestSecondLinkHeaderIsFollowed(t *testing.T) {
 	links := []string{`</?page=2>; rel="next"`}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("page") == "2" {
@@ -53,12 +54,21 @@ func TestKnownBug_MissedPageDeletesLiveTargets(t *testing.T) {
 	links = []string{`</?page=1>; rel="first"`, `</?page=2>; rel="next"`}
 	reconcileTS(t, r)
 	expectCondition(t, getTS(t, c), TargetSourceConditionReady, metav1.ConditionTrue, ReasonSucceeded)
-	testutil.KnownBug(t, len(listTargets(t, c)), 2, 3)
+	if n := len(listTargets(t, c)); n != 3 {
+		t.Errorf("%d Targets, want 3", n)
+	}
+
+	links = []string{`</?page=2; rel="next"`}
+	reconcileTS(t, r)
+	expectCondition(t, getTS(t, c), TargetSourceConditionReady, metav1.ConditionFalse, "Truncated")
+	if n := len(listTargets(t, c)); n != 3 {
+		t.Errorf("%d Targets after an unreadable Link header, want 3", n)
+	}
 }
 
-// A device the source lists, but with a value that cannot be used, is treated like one
-// that is gone: a typo in an inventory deletes the working Target.
-func TestKnownBug_UnusableDeviceLosesItsTarget(t *testing.T) {
+// A device the source lists, but with a value that cannot be used, is not gone: a typo in
+// an inventory must not delete the working Target. Devices that are gone still lose theirs.
+func TestUnusableDeviceKeepsItsTarget(t *testing.T) {
 	r, c := newTSReconciler(t, staticSource(dev("a", "10.0.0.1"), dev("b", "10.0.0.2"), dev("c", "10.0.0.3")))
 	reconcileTS(t, r)
 	if n := len(listTargets(t, c)); n != 3 {
@@ -70,22 +80,50 @@ func TestKnownBug_UnusableDeviceLosesItsTarget(t *testing.T) {
 	if ts.Status.Invalid != 1 {
 		t.Errorf("invalid = %d, want 1", ts.Status.Invalid)
 	}
-	testutil.KnownBug(t, len(listTargets(t, c)), 2, 3)
+	expectCondition(t, ts, TargetSourceConditionReady, metav1.ConditionTrue, ReasonSucceeded)
+	if got := targetAddress(t, c, "b"); got != "10.0.0.2:57400" {
+		t.Errorf("address of b = %q, want the last good one", got)
+	}
+
+	updateTS(t, c, func(ts *gnmicv1alpha1.TargetSource) {
+		ts.Spec.Source.Static.Devices = ts.Spec.Source.Static.Devices[:2]
+	})
+	reconcileTS(t, r)
+	if n := len(listTargets(t, c)); n != 2 {
+		t.Errorf("%d Targets after c is gone, want 2", n)
+	}
+
+	// without a name there is no telling whose Target it is
+	updateTS(t, c, func(ts *gnmicv1alpha1.TargetSource) { ts.Spec.Source.Static.Devices[1].Name = "" })
+	reconcileTS(t, r)
+	expectCondition(t, getTS(t, c), TargetSourceConditionReady, metav1.ConditionFalse, "UnnamedDevice")
+	if n := len(listTargets(t, c)); n != 2 {
+		t.Errorf("%d Targets with an unnamed device, want 2", n)
+	}
+}
+
+func targetAddress(t *testing.T, c client.Client, device string) string {
+	t.Helper()
+	for _, target := range listTargets(t, c) {
+		if target.Annotations[discovery.AnnotationDiscoveredName] == device {
+			return target.Spec.Address
+		}
+	}
+	return ""
 }
 
 // After a scale-down the leftovers of the removed pods are cleared from the Targets. If
-// the new pod reports a target in between, the retry deletes the new pod's entry, and the
-// target counts as unassigned.
-func TestKnownBug_ScaleDownCleanupDeletesTheNewOwner(t *testing.T) {
+// the new pod reports a target in between, its entry stays.
+func TestScaleDownCleanupKeepsTheNewOwner(t *testing.T) {
 	ctx := context.Background()
 	key := types.NamespacedName{Namespace: "default", Name: "leaf1"}
 	conflicted := false
 	c := fake.NewClientBuilder().WithScheme(secretWatchScheme(t)).
 		WithObjects(targetOwnedBy("gnmic-c1-2")).WithStatusSubresource(&gnmicv1alpha1.Target{}).
-		WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string,
-			obj client.Object, opts ...client.SubResourceUpdateOption) error {
+		WithInterceptorFuncs(interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, sub string,
+			obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 			if conflicted {
-				return c.SubResource(sub).Update(ctx, obj, opts...)
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
 			}
 			conflicted = true
 			var live gnmicv1alpha1.Target
@@ -108,7 +146,9 @@ func TestKnownBug_ScaleDownCleanupDeletesTheNewOwner(t *testing.T) {
 	if err := c.Get(ctx, key, &live); err != nil {
 		t.Fatal(err)
 	}
-	testutil.KnownBug(t, live.Status.ClusterStates["c1"].Pod, "", "gnmic-c1-0")
+	if pod := live.Status.ClusterStates["c1"].Pod; pod != "gnmic-c1-0" {
+		t.Errorf("collected by %q, want gnmic-c1-0", pod)
+	}
 }
 
 // When a deleted cluster cannot be cleared from the Targets, nobody tries again.
@@ -130,12 +170,17 @@ func TestKnownBug_FailedCleanupAfterScalingDownIsNotRetried(t *testing.T) {
 			cluster := readyCluster()
 			cluster.Spec.Replicas = ptr.To(replicas)
 			attempts := 0
+			refuse := func() error {
+				attempts++
+				return errors.New("api server unavailable")
+			}
 			c := fake.NewClientBuilder().WithScheme(secretWatchScheme(t)).
 				WithObjects(cluster, statefulSet(replicas), targetOwnedBy("gnmic-c1-1")).
 				WithStatusSubresource(&gnmicv1alpha1.Target{}).
 				WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
-					attempts++
-					return errors.New("api server unavailable")
+					return refuse()
+				}, SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+					return refuse()
 				}}).Build()
 			r := &TargetStateReconciler{Client: c}
 			defer r.stopStreamsForCluster("default", "c1")

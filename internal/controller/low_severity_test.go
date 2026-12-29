@@ -52,7 +52,7 @@ func TestUpdatePipelineStatusFailsAfterRepeatedConflicts(t *testing.T) {
 	data.Subscriptions["default/p1/s1"] = gnmicv1alpha1.SubscriptionSpec{}
 	data.Outputs["default/p1/o1"] = gnmicv1alpha1.OutputSpec{}
 
-	err := r.updatePipelineStatus(context.Background(), pipeline, data, nil)
+	err := r.updatePipelineStatus(context.Background(), pipeline, data, nil, nil)
 	if err == nil {
 		t.Fatal("five conflicts in a row reported success")
 	}

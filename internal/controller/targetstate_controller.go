@@ -532,29 +532,15 @@ func (r *TargetStateReconciler) removeStalePodsFromTargets(ctx context.Context, 
 			continue
 		}
 
-		for attempt := 0; attempt < maxConflictRetries; attempt++ {
-			if attempt > 0 {
-				if err := r.Get(ctx, types.NamespacedName{Name: target.Name, Namespace: target.Namespace}, target); err != nil {
-					if !apierrors.IsNotFound(err) {
-						logger.Error(err, "failed to re-fetch target for stale pod cleanup", "target", target.Name)
-					}
-					break
-				}
+		// The list may be old by now, and a pod that stays may have taken the target over.
+		r.mutateStatus(ctx, client.ObjectKeyFromObject(target), logger, func(live *gnmicv1alpha1.Target) bool {
+			current, ok := live.Status.ClusterStates[clusterName]
+			if _, valid := validPods[current.Pod]; !ok || valid {
+				return false
 			}
-
-			delete(target.Status.ClusterStates, clusterName)
-			computeStatusSummary(&target.Status)
-
-			if err := r.Status().Update(ctx, target); err != nil {
-				if apierrors.IsConflict(err) {
-					continue
-				}
-				logger.Error(err, "failed to remove stale pod state from target", "target", target.Name, "cluster", clusterName, "pod", cs.Pod)
-				break
-			}
-			logger.Info("removed stale pod state from target", "target", target.Name, "cluster", clusterName, "pod", cs.Pod)
-			break
-		}
+			delete(live.Status.ClusterStates, clusterName)
+			return true
+		})
 	}
 }
 

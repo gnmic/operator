@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -146,6 +147,7 @@ func (r *TargetSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		existing = append(existing, discovery.Existing{Name: t.Name, Hash: t.Annotations[discovery.AnnotationHash]})
 	}
 	toApply, toRemove := discovery.Diff(built.Desired, existing)
+	toRemove, unnamed := discovery.KeepInvalid(ts.Name, toRemove, slices.Concat(result.Invalid, built.Invalid))
 
 	for _, d := range toApply {
 		if _, ours := byName[d.Name]; !ours {
@@ -166,7 +168,7 @@ func (r *TargetSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		run.applied(d.Name, byName[d.Name] == nil)
 	}
 
-	decision := discovery.PruneGuard(ts.Spec.Prune, result.Truncated, len(result.Devices), len(managed), len(toRemove))
+	decision := discovery.PruneGuard(ts.Spec.Prune, result.Truncated, unnamed, len(result.Devices), len(managed), len(toRemove))
 	run.pruneDecision(decision)
 	if decision.Allowed {
 		for _, name := range toRemove {

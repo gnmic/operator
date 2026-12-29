@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -12,6 +13,8 @@ import (
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	gapi "github.com/openconfig/gnmic/pkg/api/types"
 
 	gnmicv1alpha1 "github.com/gnmic/operator/api/v1alpha1"
 )
@@ -63,7 +66,11 @@ func randomPipelines(rng *rand.Rand, config string) map[string]*PipelineData {
 				children = append(children, fmt.Sprintf("s%d", c)) // also itself, and ones that are not selected
 			}
 			data.Subscriptions[fmt.Sprintf("%s/s%d", name, i)] = gnmicv1alpha1.SubscriptionSpec{
-				Paths: []string{"/"}, Mode: "STREAM/SAMPLE", StreamSubscriptions: children,
+				Paths:    [][]string{{"/"}, {"/a", "oc:/b"}, nil}[rng.Intn(3)],
+				Prefix:   []string{"", "", "/p", "oc:/q"}[rng.Intn(4)],
+				Mode:     []string{"", "STREAM", "STREAM/SAMPLE", "ONCE"}[rng.Intn(4)],
+				Encoding: []string{"", "JSON"}[rng.Intn(2)], UpdatesOnly: rng.Intn(2) == 0,
+				StreamSubscriptions: children,
 			}
 		}
 		for _, i := range some(4) {
@@ -86,6 +93,26 @@ func randomPipelines(rng *rand.Rand, config string) map[string]*PipelineData {
 		pipelines[name] = data
 	}
 	return pipelines
+}
+
+// gnmicRefuses follows ValidateSubscriptionConfig in gNMIc's pkg/utils.
+func gnmicRefuses(sub *gapi.SubscriptionConfig) error {
+	children := sub.StreamSubscriptions
+	switch {
+	case sub.Prefix == "" && len(sub.Paths) == 0 && len(children) == 0:
+		return errors.New("missing path(s)")
+	case len(sub.Paths) > 0 && len(children) > 0:
+		return errors.New("paths and stream-subscriptions")
+	case len(children) > 0 && sub.Mode != "" && sub.Mode != "STREAM":
+		return errors.New("stream-subscriptions and mode")
+	}
+	for i, c := range children {
+		if c == nil || len(c.Paths) == 0 || c.Mode != "" || c.Prefix != "" || c.Target != "" || c.SetTarget || c.Encoding != nil ||
+			c.History != nil || c.Models != nil || c.UpdatesOnly || c.StreamSubscriptions != nil || c.Qos != nil {
+			return fmt.Errorf("member %d: %+v", i, c)
+		}
+	}
+	return nil
 }
 
 // A pipeline that passes ValidatePipeline cannot stop the plan of the cluster, whatever
@@ -133,6 +160,12 @@ func FuzzPlan(f *testing.F) {
 		}
 
 		for name, target := range plan.Targets {
+			for pipeline, data := range pipelines {
+				_, selected := data.Targets[name]
+				if selected && len(data.Subscriptions) > 0 && len(target.Subscriptions) == 0 {
+					t.Errorf("target %s of %s lost its subscriptions", name, pipeline)
+				}
+			}
 			for _, sub := range target.Subscriptions {
 				if plan.Subscriptions[sub] == nil {
 					t.Errorf("target %s has the unknown subscription %s", name, sub)
@@ -145,10 +178,8 @@ func FuzzPlan(f *testing.F) {
 					t.Errorf("subscription %s has the unknown output %s", name, output)
 				}
 			}
-			for _, child := range sub.StreamSubscriptions {
-				if child == nil {
-					t.Errorf("subscription %s has a null stream subscription", name)
-				}
+			if err := gnmicRefuses(sub); err != nil {
+				t.Errorf("subscription %s: %v", name, err)
 			}
 		}
 		handedOut := map[int32]string{}

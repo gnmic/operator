@@ -617,3 +617,25 @@ func TestTS011_DeletingTheSourceCollectsItsTargets(t *testing.T) {
 		t.Errorf("TargetSource still present: %v", err)
 	}
 }
+
+// TestTS012_UnusableDeviceKeepsItsTarget: a device that is listed with an unusable address
+// is not gone. Its Target stays as it was, and collected; other deletions go ahead.
+func TestTS012_UnusableDeviceKeepsItsTarget(t *testing.T) {
+	const src, cm = "typo", "typo-inventory"
+	applyInventory(t, cm, devices(leaf1, leaf2, leaf3))
+	applyConfigMapSource(t, src, cm, false, 0)
+	waitManaged(t, src, 3)
+
+	devs := devices(leaf1, leaf2)
+	devs[1].Address = "192.0.2.1:x"
+	applyInventory(t, cm, devs)
+	got := waitTargetsExactly(t, src, targetName(src, leaf1), targetName(src, leaf2))
+	if address := got[targetName(src, leaf2)].Spec.Address; address != simAddress(leaf2) {
+		t.Errorf("address = %q, want the last good one", address)
+	}
+	ts := waitCondition(t, src, condReady, metav1.ConditionTrue, reasonSucceeded)
+	harness.Wait(t, harness.Short, "the device is reported", func() (bool, string) {
+		ts, _ = sourceQuiet(src)
+		return ts.Status.Invalid == 1 && ts.Status.Managed == 2, fmt.Sprintf("%+v", ts.Status)
+	})
+}
