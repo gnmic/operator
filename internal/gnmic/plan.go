@@ -162,7 +162,8 @@ func (b *PlanBuilder) collectRelationships(plan *ApplyPlan) {
 			outputNames = append(outputNames, outputNN)
 		}
 
-		for subNN := range pipelineData.Subscriptions {
+		subNames := usableSubscriptions(pipelineData)
+		for _, subNN := range subNames {
 			if _, ok := b.relationships.subscriptionOutputs[subNN]; !ok {
 				b.relationships.subscriptionOutputs[subNN] = make(map[string]struct{})
 			}
@@ -171,11 +172,6 @@ func (b *PlanBuilder) collectRelationships(plan *ApplyPlan) {
 			}
 		}
 		// target -> subscriptions
-		subNames := make([]string, 0, len(pipelineData.Subscriptions))
-		for subNN := range pipelineData.Subscriptions {
-			subNames = append(subNames, subNN)
-		}
-
 		for targetNN, targetCR := range pipelineData.Targets {
 			// target --> subscriptions
 			if _, ok := b.relationships.targetSubscriptions[targetNN]; !ok {
@@ -335,11 +331,12 @@ func (b *PlanBuilder) buildTargets(plan *ApplyPlan, pipelineData *PipelineData) 
 }
 
 func (b *PlanBuilder) buildSubscriptions(plan *ApplyPlan, pipelineData *PipelineData) {
-	for subNN, subSpec := range pipelineData.Subscriptions {
+	for _, subNN := range usableSubscriptions(pipelineData) {
 		if _, ok := plan.Subscriptions[subNN]; ok {
 			continue
 		}
 
+		subSpec := pipelineData.Subscriptions[subNN]
 		outputs := sortedKeys(b.relationships.subscriptionOutputs[subNN])
 		subConfig := buildSubscriptionConfig(subNN, &subSpec, outputs, pipelineData.Subscriptions)
 

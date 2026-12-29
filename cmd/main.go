@@ -166,10 +166,11 @@ func main() {
 	}
 
 	clusterReconciler := &controller.ClusterReconciler{
-		Client:  mgr.GetClient(),
-		Scheme:  mgr.GetScheme(),
-		Applied: applyCache,
-		TLS:     tlsMaterial,
+		Client:   mgr.GetClient(),
+		Scheme:   mgr.GetScheme(),
+		Applied:  applyCache,
+		TLS:      tlsMaterial,
+		Recorder: mgr.GetEventRecorderFor("cluster-controller"),
 	}
 	if err = clusterReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Cluster")

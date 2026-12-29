@@ -216,7 +216,6 @@ func TestTunnelTargetMatchGetsTheSameProfileFields(t *testing.T) {
 func TestStreamSubscriptionsResolveByPipelineScopedKey(t *testing.T) {
 	parent := &gnmicv1alpha1.SubscriptionSpec{
 		Mode:                "STREAM/SAMPLE",
-		Paths:               []string{"/parent"},
 		StreamSubscriptions: []string{"childA", "childB"},
 	}
 	allSubs := map[string]gnmicv1alpha1.SubscriptionSpec{

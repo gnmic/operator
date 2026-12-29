@@ -28,11 +28,13 @@ spec:
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `paths` | []string | Yes | YANG paths to subscribe to |
+| `paths` | []string | Yes, unless `streamSubscriptions` is set | YANG paths to subscribe to |
 | `mode` | string | No | Subscription mode: `ONCE`, `STREAM/SAMPLE`, `STREAM/ON_CHANGE`, `STREAM/TARGET_DEFINED`, `POLL` |
 | `sampleInterval` | duration | No | Sampling interval for `STREAM/SAMPLE` mode |
 | `encoding` | string | No | Data encoding: `json`, `json_ietf`, `proto`, `ascii` |
 | `prefix` | string | No | Common path prefix |
+| `streamSubscriptions` | []string | No | Subscriptions to collect together in one stream, see [Grouping Subscriptions](#grouping-subscriptions) |
+| `history` | object | No | Not supported by gNMIc yet. A pipeline that uses it is left out, with reason `InvalidConfiguration` |
 
 ## Subscription Modes
 
@@ -72,6 +74,29 @@ spec:
   paths:
     - /interfaces/interface/state
 ```
+
+### Grouping Subscriptions
+
+`streamSubscriptions` collects several subscriptions of the same pipeline in one gNMI
+stream:
+
+```yaml
+spec:
+  mode: STREAM
+  encoding: JSON_IETF
+  streamSubscriptions:
+    - interface-counters   # STREAM/SAMPLE every 10s
+    - interface-state      # STREAM/ON_CHANGE
+```
+
+- Each member keeps its paths, stream mode, intervals and `suppressRedundant`. A `prefix`
+  of its own becomes part of its paths.
+- Everything else comes from the group: `encoding`, `target`, `qos`, `updatesOnly` and
+  `depth`. The group's own `paths` and `prefix` work too.
+- A member with another prefix than the group's, or without paths, is left out. The
+  Pipeline's `Warning` condition says so.
+- The pipeline has to select the members as well, so it also collects each of them on its
+  own. Their data arrives twice, under two subscription names.
 
 ## Path Examples
 

@@ -77,7 +77,7 @@ func Build(ts *gnmicv1alpha1.TargetSource, devices []provider.Device) BuildResul
 
 func buildOne(ts *gnmicv1alpha1.TargetSource, d provider.Device) (Desired, *provider.Failure, bool) {
 	if d.Name == "" {
-		return Desired{}, &provider.Failure{Name: d.Address, Reason: "MissingName"}, false
+		return Desired{}, &provider.Failure{Name: d.Address, Reason: "MissingName", Unnamed: true}, false
 	}
 	if d.Address == "" {
 		return Desired{}, &provider.Failure{Name: d.Name, Reason: "MissingAddress"}, false

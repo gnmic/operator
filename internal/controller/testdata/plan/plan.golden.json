@@ -1,47 +1,4 @@
 {
-  "targets": {
-    "default/leaf1": {
-      "name": "default/leaf1",
-      "address": "10.0.0.1:57400",
-      "username": "admin",
-      "password": "secret",
-      "timeout": 10000000000,
-      "skip-verify": true,
-      "subscriptions": [
-        "default/core/counters",
-        "default/edge/counters",
-        "default/edge/state"
-      ],
-      "retry-timer": 2000000000,
-      "encoding": "JSON_IETF"
-    },
-    "default/leaf2": {
-      "name": "default/leaf2",
-      "address": "10.0.0.2:57400",
-      "username": "admin",
-      "password": "secret",
-      "timeout": 10000000000,
-      "skip-verify": true,
-      "subscriptions": [
-        "default/core/counters"
-      ],
-      "retry-timer": 2000000000,
-      "encoding": "JSON_IETF"
-    },
-    "default/spine1": {
-      "name": "default/spine1",
-      "address": "10.0.0.3:57400",
-      "username": "admin",
-      "password": "secret",
-      "timeout": 10000000000,
-      "skip-verify": true,
-      "subscriptions": [
-        "default/core/counters"
-      ],
-      "retry-timer": 2000000000,
-      "encoding": "JSON_IETF"
-    }
-  },
   "current-target-assignment": {
     "1": {
       "default/leaf1": {}
@@ -187,5 +144,48 @@
     "default/core/prom": 10619,
     "default/edge/pinned": 9900,
     "default/edge/prom": 10209
+  },
+  "targets": {
+    "default/leaf1": {
+      "name": "default/leaf1",
+      "address": "10.0.0.1:57400",
+      "username": "admin",
+      "password": "secret",
+      "timeout": 10000000000,
+      "skip-verify": true,
+      "subscriptions": [
+        "default/core/counters",
+        "default/edge/counters",
+        "default/edge/state"
+      ],
+      "retry-timer": 2000000000,
+      "encoding": "JSON_IETF"
+    },
+    "default/leaf2": {
+      "name": "default/leaf2",
+      "address": "10.0.0.2:57400",
+      "username": "admin",
+      "password": "secret",
+      "timeout": 10000000000,
+      "skip-verify": true,
+      "subscriptions": [
+        "default/core/counters"
+      ],
+      "retry-timer": 2000000000,
+      "encoding": "JSON_IETF"
+    },
+    "default/spine1": {
+      "name": "default/spine1",
+      "address": "10.0.0.3:57400",
+      "username": "admin",
+      "password": "secret",
+      "timeout": 10000000000,
+      "skip-verify": true,
+      "subscriptions": [
+        "default/core/counters"
+      ],
+      "retry-timer": 2000000000,
+      "encoding": "JSON_IETF"
+    }
   }
 }

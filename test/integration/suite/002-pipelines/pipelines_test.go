@@ -665,6 +665,7 @@ func TestPipe016_EveryAcceptedValueReachesTheCollector(t *testing.T) {
 		`{"paths": ["/"], "prefix": "/interface", "target": "x", "qos": 3, "depth": 2}`,
 		`{"paths": ["/"], "mode": "STREAM/SAMPLE", "sampleInterval": "1s", "heartbeatInterval": "1m", "updatesOnly": true, "suppressRedundant": true}`,
 		`{"mode": "STREAM", "streamSubscriptions": ["accepted-0", "accepted-1"]}`,
+		`{"paths": ["/"], "history": {}, "streamSubscriptions": ["accepted-1", "accepted-3"]}`,
 	}
 	for _, mode := range []string{"ONCE", "POLL", "STREAM", "STREAM/SAMPLE", "STREAM/ON_CHANGE", "STREAM/TARGET_DEFINED"} {
 		specs = append(specs, fmt.Sprintf(`{"paths": ["/"], "mode": %q}`, mode))
@@ -721,10 +722,9 @@ spec:
 	waitIdle(t)
 }
 
-// TestPipe017_KnownBug_HistoryStopsTheCluster: spec.history is accepted, but gNMIc cannot
-// decode the times in it and refuses the config of every pipeline. When this fails
-// because the config is applied, the bug is fixed: move history to TestPipe016.
-func TestPipe017_KnownBug_HistoryStopsTheCluster(t *testing.T) {
+// TestPipe017_HistoryStopsOnlyItsPipeline: gNMIc cannot decode the times in spec.history
+// and refuses the config of every pipeline, so the one that uses it is left out.
+func TestPipe017_HistoryStopsOnlyItsPipeline(t *testing.T) {
 	waitClusterReady(t)
 	waitIdle(t)
 
@@ -744,23 +744,20 @@ spec:
     snapshot: "2026-01-01T00:00:00Z"
 `, nil)
 	applyPipeline(t, "history", map[string]any{"TargetRefs": []string{spine1}, "SubGroup": "with_history"})
-	harness.WaitClusterCondition(t, s.K8s, cluster, harness.CondConfigApplied, metav1.ConditionFalse, harness.Medium)
-	applied := meta.FindStatusCondition(s.K8s.Cluster(t, cluster).Status.Conditions, harness.CondConfigApplied)
-	// gNMIc names the subscription and field in its answer; the status keeps only the code.
-	if applied == nil || !strings.Contains(applied.Message, "400") {
-		t.Errorf("ConfigApplied = %+v, want the collector's 400", applied)
+	harness.WaitPipelineStatusString(t, s.K8s, "history", "Error")
+	ready := meta.FindStatusCondition(s.K8s.Pipeline(t, "history").Status.Conditions, "Ready")
+	if ready == nil || ready.Reason != "InvalidConfiguration" || !strings.Contains(ready.Message, "history") {
+		t.Errorf("Ready = %+v", ready)
 	}
 
-	// A change to the pipeline that has nothing to do with it does not arrive.
+	// changes to the other pipeline still arrive
 	s.K8s.Patch(t, s.K8s.Pipeline(t, "healthy"), `{"spec":{"targetRefs":["`+leaf1+`","`+leaf2+`"]}}`)
-	harness.Consistently(t, 10*time.Second, time.Second, "the healthy pipeline is stuck", func() (bool, string) {
-		n := s.GnmiGen.StreamCount(leaf2)
-		return n == 0, fmt.Sprintf("leaf2 has %d streams", n)
-	})
-
-	s.K8s.DeleteNow(t, s.K8s.Pipeline(t, "history"))
 	s.GnmiGen.AssertCollectedOnce(t, 1, leaf1, leaf2)
 	harness.WaitClusterReady(t, s.K8s, cluster)
+	if n := s.GnmiGen.StreamCount(spine1); n != 0 {
+		t.Errorf("spine1 has %d streams, want 0", n)
+	}
 
+	s.K8s.DeleteNow(t, s.K8s.Pipeline(t, "history"))
 	waitIdle(t)
 }

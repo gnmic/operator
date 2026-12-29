@@ -353,6 +353,7 @@ var _ = Describe("Cluster status against the API server", func() {
 
 		Expect(k8sClient.Delete(ctx, &gnmicv1alpha1.Subscription{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			Spec:       gnmicv1alpha1.SubscriptionSpec{Paths: []string{"/"}},
 		})).To(Succeed())
 		reconcile()
 		expectCondition(ConditionTypeConfigApplied, metav1.ConditionFalse, ReasonNoSubscriptions, "no subscriptions")

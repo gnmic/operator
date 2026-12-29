@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,6 +22,8 @@ const (
 	// maxBodyBytes bounds one page. A device inventory that does not fit is a
 	// misconfigured endpoint, not a use case.
 	maxBodyBytes = 64 << 20
+	// maxRedirects is what Go's default client follows.
+	maxRedirects = 10
 )
 
 // httpProvider is the general-purpose provider and the escape hatch for
@@ -39,10 +43,11 @@ func (p httpProvider) Fetch(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	auth, err := newAuthenticator(ctx, req, src.Auth)
+	auth, err := newAuthHeader(ctx, req, src.Auth)
 	if err != nil {
 		return Result{}, err
 	}
+	client.CheckRedirect = auth.checkRedirect
 
 	maxPages := int32(defaultMaxPages)
 	if src.Pagination != nil && src.Pagination.MaxPages > 0 {
@@ -99,6 +104,11 @@ func (p httpProvider) Fetch(ctx context.Context, req Request) (Result, error) {
 		result.Invalid = append(result.Invalid, failures...)
 
 		next, err := nextPage(src.Pagination, nextProg, raw, headers, src.URL, pageURL)
+		if errors.Is(err, errUnreadableLink) {
+			// There is a next page, but no telling where.
+			result.Truncated = true
+			break
+		}
 		if err != nil {
 			return Result{}, err
 		}
@@ -158,19 +168,60 @@ func tlsConfig(ctx context.Context, req Request, spec *gnmicv1alpha1.ClientTLSSp
 	return cfg, nil
 }
 
-// authenticator sets credentials on a request. Credentials are resolved once
-// per run, not once per page.
-type authenticator func(*http.Request)
+// authHeader is the header that carries the credentials; the zero value has none.
+// Credentials are resolved once per run, not once per page.
+type authHeader struct {
+	name, value string
+}
 
-func newAuthenticator(ctx context.Context, req Request, auth *gnmicv1alpha1.AuthSpec) (authenticator, error) {
+func (a authHeader) set(r *http.Request) {
+	if a.name != "" {
+		r.Header.Set(a.name, a.value)
+	}
+}
+
+// checkRedirect follows redirects like the default client, but takes the credentials
+// off once the chain has left the source's host, or https. Go does this by itself only
+// for the headers it knows, such as Authorization, and not when https is left. The
+// headers come from the first request on every hop, so the whole chain is checked.
+func (a authHeader) checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+	}
+	if a.name == "" {
+		return nil
+	}
+	origin := via[0].URL
+	for _, hop := range append(via[1:len(via):len(via)], req) {
+		if !inDomain(hop.URL.Hostname(), origin.Hostname()) ||
+			origin.Scheme == "https" && hop.URL.Scheme != "https" {
+			req.Header.Del(a.name)
+			break
+		}
+	}
+	return nil
+}
+
+// inDomain reports whether host is domain or a subdomain of it, which is where Go keeps
+// sending Authorization too.
+func inDomain(host, domain string) bool {
+	host, domain = strings.ToLower(host), strings.ToLower(domain)
+	if host == domain {
+		return true
+	}
+	// an IPv6 zone may end in anything
+	return !strings.ContainsAny(host, ":%") && strings.HasSuffix(host, "."+domain)
+}
+
+func newAuthHeader(ctx context.Context, req Request, auth *gnmicv1alpha1.AuthSpec) (authHeader, error) {
 	if auth == nil {
-		return func(*http.Request) {}, nil
+		return authHeader{}, nil
 	}
 	switch {
 	case auth.Basic != nil:
 		data, err := req.Objects.SecretData(ctx, req.Namespace, auth.Basic.SecretRef.Name)
 		if err != nil {
-			return nil, err
+			return authHeader{}, err
 		}
 		userKey, passKey := auth.Basic.UsernameKey, auth.Basic.PasswordKey
 		if userKey == "" {
@@ -182,34 +233,33 @@ func newAuthenticator(ctx context.Context, req Request, auth *gnmicv1alpha1.Auth
 		user, okU := data[userKey]
 		pass, okP := data[passKey]
 		if !okU || !okP {
-			return nil, Specf("auth.basic: Secret %s/%s lacks key %q or %q", req.Namespace, auth.Basic.SecretRef.Name, userKey, passKey)
+			return authHeader{}, Specf("auth.basic: Secret %s/%s lacks key %q or %q", req.Namespace, auth.Basic.SecretRef.Name, userKey, passKey)
 		}
-		return func(r *http.Request) { r.SetBasicAuth(string(user), string(pass)) }, nil
+		credentials := base64.StdEncoding.EncodeToString([]byte(string(user) + ":" + string(pass)))
+		return authHeader{"Authorization", "Basic " + credentials}, nil
 	case auth.Token != nil:
 		token, err := req.Objects.SecretKey(ctx, req.Namespace, auth.Token.SecretRef.Name, auth.Token.SecretRef.Key)
 		if err != nil {
-			return nil, err
+			return authHeader{}, err
 		}
 		scheme := auth.Token.Scheme
 		if scheme == "" {
 			scheme = "Bearer"
 		}
-		value := scheme + " " + strings.TrimSpace(string(token))
-		return func(r *http.Request) { r.Header.Set("Authorization", value) }, nil
+		return authHeader{"Authorization", scheme + " " + strings.TrimSpace(string(token))}, nil
 	case auth.Header != nil:
 		value, err := req.Objects.SecretKey(ctx, req.Namespace, auth.Header.SecretRef.Name, auth.Header.SecretRef.Key)
 		if err != nil {
-			return nil, err
+			return authHeader{}, err
 		}
-		name, v := auth.Header.Name, strings.TrimSpace(string(value))
-		return func(r *http.Request) { r.Header.Set(name, v) }, nil
+		return authHeader{auth.Header.Name, strings.TrimSpace(string(value))}, nil
 	}
-	return nil, Specf("auth: no method set")
+	return authHeader{}, Specf("auth: no method set")
 }
 
 // fetchPage performs one request and returns the body and headers. Anything
 // but a 2xx is a run failure: the source may well answer next time.
-func fetchPage(ctx context.Context, client *http.Client, src *gnmicv1alpha1.HTTPSource, auth authenticator, pageURL string) ([]byte, http.Header, error) {
+func fetchPage(ctx context.Context, client *http.Client, src *gnmicv1alpha1.HTTPSource, auth authHeader, pageURL string) ([]byte, http.Header, error) {
 	method := src.Method
 	if method == "" {
 		method = http.MethodGet
@@ -226,7 +276,7 @@ func fetchPage(ctx context.Context, client *http.Client, src *gnmicv1alpha1.HTTP
 	for k, v := range src.Headers {
 		httpReq.Header.Set(k, v)
 	}
-	auth(httpReq)
+	auth.set(httpReq)
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
@@ -250,8 +300,7 @@ func fetchPage(ctx context.Context, client *http.Client, src *gnmicv1alpha1.HTTP
 // refuses one that leaves the origin of the configured source URL.
 //
 // Every page is sent with the source's credentials attached, and nothing here
-// goes through an HTTP redirect -- so the protection Go's http.Client gives
-// (dropping Authorization on a cross-host redirect) never applies. Without this
+// goes through an HTTP redirect -- so checkRedirect never applies. Without this
 // check a hostile or compromised inventory endpoint could answer with
 // `Link: <https://elsewhere/>; rel="next"` and be handed the Secret.
 func nextPage(spec *gnmicv1alpha1.PaginationSpec, nextProg cel.Program, raw any, headers http.Header, base, current string) (string, error) {
@@ -302,13 +351,15 @@ func hostWithPort(u *url.URL) string {
 // nextPageCandidate is the next page as the server describes it, before the
 // origin check. A Link header with rel="next" is honoured first; then the
 // NextField expression (compiled by the caller, once per run), which may yield
-// a full URL or a token for RequestParam.
+// a full URL or a token for RequestParam. With neither, a Link header that seems to
+// name a next page but cannot be read gives errUnreadableLink.
 func nextPageCandidate(spec *gnmicv1alpha1.PaginationSpec, nextProg cel.Program, raw any, headers http.Header, current string) (string, error) {
-	if next := nextFromLinkHeader(headers); next != "" {
+	next, linkErr := nextFromLinkHeader(headers)
+	if next != "" {
 		return resolveURL(current, next)
 	}
 	if spec == nil || spec.NextField == "" || nextProg == nil {
-		return "", nil
+		return "", linkErr
 	}
 	out, err := evalExpression(nextProg, raw, nil)
 	if err != nil {
@@ -338,20 +389,6 @@ func nextPageCandidate(spec *gnmicv1alpha1.PaginationSpec, nextProg cel.Program,
 	q.Set(spec.RequestParam, next)
 	u.RawQuery = q.Encode()
 	return u.String(), nil
-}
-
-// nextFromLinkHeader parses `<url>; rel="next"` out of a Link header.
-func nextFromLinkHeader(h http.Header) string {
-	for _, part := range strings.Split(h.Get("Link"), ",") {
-		if !strings.Contains(part, `rel="next"`) && !strings.Contains(part, "rel=next") {
-			continue
-		}
-		start, end := strings.Index(part, "<"), strings.Index(part, ">")
-		if start >= 0 && end > start {
-			return part[start+1 : end]
-		}
-	}
-	return ""
 }
 
 // resolveURL makes a Link header target absolute against the current page.

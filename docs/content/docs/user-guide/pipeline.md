@@ -348,6 +348,7 @@ status:
 |------|-------------|
 | `Ready` | True when pipeline has required resources |
 | `ResourcesResolved` | True when all referenced resources were found |
+| `Warning` | Only present when something needs attention: a subscription gNMIc cannot use, or an incomplete pipeline that 0.8.0 will treat differently. The rest of the pipeline is applied. |
 
 `Ready` is False with one of these reasons:
 
@@ -355,7 +356,7 @@ status:
 |--------|---------|
 | `PipelineIncomplete` | The pipeline has no data source, subscriptions or outputs; the message says which |
 | `UnresolvedReferences` | A resource named in a `*Refs` field, a TargetProfile, or the credentials Secret it names does not exist |
-| `InvalidConfiguration` | A selector, or the config of an output, input or processor, cannot be used |
+| `InvalidConfiguration` | A selector, or the config of an output, input or processor, cannot be used; a subscription has `history`, or none of them can be used |
 | `ClusterMissingTunnel` | The pipeline uses tunnel target policies but the Cluster has no gRPC tunnel |
 
 With any of the last three, the pipeline is left out of the configuration until it is

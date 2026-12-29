@@ -28,6 +28,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
@@ -64,8 +65,9 @@ func (r *ClusterReconciler) FetchCredentials(namespace, secretRef string) (*gnmi
 // updatePipelineStatus updates the status of a pipeline based on its resolved
 // resources. A non-empty unresolved list marks the pipeline as not reconciled and
 // names the refs that did not resolve; the counts are still reported so the partial
-// resolution stays visible while diagnosing.
-func (r *ClusterReconciler) updatePipelineStatus(ctx context.Context, pipeline *gnmicv1alpha1.Pipeline, pipelineData *gnmic.PipelineData, unresolved []string) error {
+// resolution stays visible while diagnosing. A warning is reported next to the status,
+// and as an event when it is new.
+func (r *ClusterReconciler) updatePipelineStatus(ctx context.Context, pipeline *gnmicv1alpha1.Pipeline, pipelineData *gnmic.PipelineData, unresolved []string, warning *pipelineRejection) error {
 	now := metav1.Now()
 
 	newStatus := gnmicv1alpha1.PipelineStatus{
@@ -141,8 +143,53 @@ func (r *ClusterReconciler) updatePipelineStatus(ctx context.Context, pipeline *
 
 	// order matters: pipelineStatusEqual compares conditions positionally
 	newStatus.Conditions = append(newStatus.Conditions, readyCondition, resolvedCondition)
+	if warning == nil {
+		return r.writePipelineStatus(ctx, pipeline, newStatus)
+	}
 
-	return r.writePipelineStatus(ctx, pipeline, newStatus)
+	newStatus.Conditions = append(newStatus.Conditions, metav1.Condition{
+		Type:               PipelineConditionTypeWarning,
+		Status:             metav1.ConditionTrue,
+		ObservedGeneration: pipeline.Generation,
+		LastTransitionTime: now,
+		Reason:             warning.reason,
+		Message:            warning.message,
+	})
+	before := apimeta.FindStatusCondition(pipeline.Status.Conditions, PipelineConditionTypeWarning)
+	known := before != nil && before.Message == warning.message
+	if err := r.writePipelineStatus(ctx, pipeline, newStatus); err != nil {
+		return err
+	}
+	if !known && r.Recorder != nil {
+		r.Recorder.Event(pipeline, corev1.EventTypeWarning, warning.reason, warning.message)
+	}
+	return nil
+}
+
+// pipelineWarning says what needs attention in a pipeline that is applied, or nil.
+func pipelineWarning(cluster *gnmicv1alpha1.Cluster, data *gnmic.PipelineData) *pipelineRejection {
+	var messages []string
+	reason := ReasonIncompleteUnsupported
+	collects := len(data.Targets) > 0 || len(data.TunnelTargetPolicies) > 0
+	servesGNMI := cluster.Spec.API != nil && cluster.Spec.API.GNMIPort != 0
+	switch {
+	case collects && len(data.Subscriptions) == 0:
+		messages = append(messages, "the pipeline has no subscriptions, so its targets may get those of other pipelines; from 0.8.0 on it is left out")
+	case collects && len(data.Outputs) == 0 && servesGNMI:
+		messages = append(messages, "the pipeline has no outputs, so its data also goes to the outputs of other pipelines; from 0.8.0 on it is only served over gNMI")
+	case collects && len(data.Outputs) == 0:
+		messages = append(messages, "the pipeline has no outputs, so its data goes to the outputs of other pipelines; from 0.8.0 on it is left out")
+	case len(data.Inputs) > 0 && len(data.Outputs) == 0:
+		messages = append(messages, "the pipeline has inputs but no outputs; from 0.8.0 on it is left out")
+	}
+	if problems := gnmic.SubscriptionProblems(data); len(problems) > 0 {
+		reason = ReasonSubscriptionProblem
+		messages = append(problems, messages...)
+	}
+	if len(messages) == 0 {
+		return nil
+	}
+	return &pipelineRejection{reason: reason, message: truncateMessage(strings.Join(messages, "; "))}
 }
 
 // writePipelineStatus persists newStatus when it differs from what the pipeline has,
@@ -767,7 +814,7 @@ func (p *resolvedPipelines) suppressApply() bool {
 }
 
 // pipelineRejection is why a pipeline cannot be applied, as reported on its Ready
-// condition.
+// condition, or what it warns about when it can.
 type pipelineRejection struct {
 	reason  string
 	message string
@@ -888,7 +935,7 @@ func (r *ClusterReconciler) resolvePipelines(ctx context.Context, cluster *gnmic
 			resolved.skipped[pipelineNN] = pipelineData
 			logger.Info("skipping pipeline with unresolved references",
 				"pipeline", pipeline.Name, "unresolved", unresolvedRefs)
-			if err := r.updatePipelineStatus(ctx, pipeline, pipelineData, unresolvedRefs); err != nil {
+			if err := r.updatePipelineStatus(ctx, pipeline, pipelineData, unresolvedRefs, nil); err != nil {
 				logger.Error(err, "failed to update pipeline status", "pipeline", pipeline.Name)
 			}
 			continue
@@ -897,7 +944,7 @@ func (r *ClusterReconciler) resolvePipelines(ctx context.Context, cluster *gnmic
 		planBuilder.AddPipeline(pipelineNN, pipelineData)
 		resolved.data[pipelineNN] = pipelineData
 
-		if err := r.updatePipelineStatus(ctx, pipeline, pipelineData, nil); err != nil {
+		if err := r.updatePipelineStatus(ctx, pipeline, pipelineData, nil, pipelineWarning(cluster, pipelineData)); err != nil {
 			logger.Error(err, "failed to update pipeline status", "pipeline", pipeline.Name)
 			// don't return, continue with other pipelines
 		}

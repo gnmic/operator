@@ -77,6 +77,9 @@ auth:
     secretRef: { name: consul, key: token }
 ```
 
+Redirects are followed. The credentials go along only to the same host or a subdomain of
+it, and never from `https` to `http`.
+
 ## TLS
 
 ```yaml
@@ -126,7 +129,7 @@ fewer targets.
 
 When an expression fails for one device at run time, `onError` decides:
 
-- `Skip` (default): that device is dropped, counted in `status.invalid`, and listed in
+- `Skip` (default): that device is skipped, keeps the `Target` it has, is counted in `status.invalid`, and listed in
   `status.failedDevices` with a reason such as `MappingError(address)`. The other
   devices are unaffected.
 - `Fail`: the whole run fails.
@@ -156,8 +159,8 @@ pagination:
   requestParam: page_token
 ```
 
-A run that stops early, because it reached `maxPages` or because the API returned a page
-it had already served, is **truncated**: the devices read so far are applied, nothing is
+A run that stops early, because it reached `maxPages`, because the API returned a page
+it had already served, or because a `Link` header names a next page that cannot be read, is **truncated**: the devices read so far are applied, nothing is
 pruned, and `Ready` is `False` with reason `Truncated`. A page that fails outright fails
 the whole run.
 
